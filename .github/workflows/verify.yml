@@ -115,7 +115,8 @@ jobs:
         run: pnpm --filter trpg-server --fail-if-no-match run lint:check
 
   integration:
-    runs-on: ubuntu-latest
+    # The pinned Chromium headless shell supports Ubuntu 24.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
