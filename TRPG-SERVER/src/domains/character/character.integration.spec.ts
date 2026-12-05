@@ -5716,9 +5716,12 @@ describe('Character CRUD Integration Test', () => {
         expect(waiting).toMatchObject({ delivery: 'waiting', attempts: 0, result: { total: 8 } })
         expect((await publications.source(characterId, owner))?.discordSheet?.panelSync?.retryAt).toEqual(waiting!.retryAt)
         expect(wire.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(['/api/v10/channels/other-thread/messages'])
-        await new Promise(resolve => setTimeout(resolve, Math.max(0, +waiting!.retryAt! - Date.now())))
-        dice.onApplicationBootstrap()
-        try { await delivery.deliver(characterId, owner) } finally { await dice.onModuleDestroy() }
+        jest.useFakeTimers({ now: +waiting!.retryAt!, doNotFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval',
+          'setImmediate', 'clearImmediate', 'nextTick', 'queueMicrotask', 'hrtime', 'performance'] })
+        try {
+          dice.onApplicationBootstrap()
+          try { await delivery.deliver(characterId, owner) } finally { await dice.onModuleDestroy() }
+        } finally { jest.useRealTimers() }
         const botCalls = wire.mock.calls.filter(([url]) => String(url).includes('/channels/')).slice(1)
         expect(botCalls.map(([url, req]) => req?.method + ' ' + new URL(String(url)).pathname).sort()).toEqual([
           'PATCH /api/v10/channels/thread/messages/12', 'POST /api/v10/channels/parent/messages'].sort())
