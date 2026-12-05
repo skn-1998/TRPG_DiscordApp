@@ -160,6 +160,26 @@ export class CharacterService {
     return this.characterRepository.findById(id)
   }
 
+  rebindChoices(owner: string) { return this.characterRepository.rebindChoices(owner) }
+
+  selectRebindTarget(...args: Parameters<CharacterRepository['selectRebindTarget']>) {
+    return this.characterRepository.selectRebindTarget(...args)
+  }
+
+  threadCreationChoices(owner: string) {
+    return this.characterRepository.threadCreationChoices(owner)
+  }
+
+  splitStateForOwner(id: string, owner: string) {
+    return this.characterRepository.findDiscordSheetForOwner(id, owner)
+  }
+
+  async recordSplitThread(id: string, owner: string, input: Parameters<CharacterRepository['bindNewSplitThread']>[2]) {
+    if (!await this.characterRepository.bindNewSplitThread(id, owner, input)) return false
+    await this.characterRepository.reserveSplitGuide(id, owner, input.interactionId, input.generation)
+    return true
+  }
+
   /**
    * 認証済み所有者のキャラクターだけを取得する（HTTP公開操作用）
    */
@@ -200,6 +220,10 @@ export class CharacterService {
   async findByChannelId(channelId: string): Promise<CharacterEntity | null> {
     this.logger.log(`Searching character by channelId: ${channelId}`)
     return this.characterRepository.findByChannelId(channelId)
+  }
+
+  findLegacyHubByChannelId(channelId: string): Promise<CharacterEntity | null> {
+    return this.characterRepository.findByChannelId(channelId, 'legacy-hub')
   }
 
   /**

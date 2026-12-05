@@ -49,6 +49,7 @@ export class CharacterThreadService extends BaseCommandService implements discor
       }
 
       // 現在のチャンネルIDに関連するキャラクター選択メニューを表示
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral })
       await this.displayChannelCharacterSelectionMenu(interaction)
 
       await this.postExecute(interaction)
@@ -64,34 +65,28 @@ export class CharacterThreadService extends BaseCommandService implements discor
   private async displayChannelCharacterSelectionMenu(interaction: CommandInteraction<CacheType>): Promise<void> {
     try {
       // ユーザーのキャラクター一覧を取得
-      const allCharacters = await this.characterService.findHavingAll(interaction.user.id)
+      const rebind = interaction.channel?.isThread?.() === true
+      const allCharacters = rebind ? await this.characterService.rebindChoices(interaction.user.id) :
+        await this.characterService.threadCreationChoices(interaction.user.id)
 
-      // 現行仕様: 全キャラクターを表示（チャンネル制限なし）
       if (allCharacters.length === 0) {
-        await interaction.reply({
-          content: '❌ キャラクターが見つかりませんでした。\n先にキャラクターを作成してください。',
-          flags: MessageFlags.Ephemeral
-        })
+        await interaction.editReply({ content: '❌ キャラクターが見つかりませんでした。\n先にキャラクターを作成してください。' })
         return
       }
 
       // キャラクター選択メニューを作成
-      const selectMenu = this.createCharacterSelectMenu(allCharacters)
+      const selectMenu = this.createCharacterSelectMenu(allCharacters, rebind)
       const actionRow = new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(selectMenu)
 
-      await interaction.reply({
-        content: `🎭 キャラクターを選択してスレッドを作成してください：`,
-        components: [actionRow],
-        flags: MessageFlags.Ephemeral
+      await interaction.editReply({
+        content: rebind ? 'このスレッドを掲載先の候補にするキャラクターを選んでください。' : 'キャラクターを選択してスレッドを作成してください。',
+        components: [actionRow]
       })
 
       this.logger.log(`Displayed ${allCharacters.length} characters for user: ${interaction.user.id}`)
     } catch (error) {
       this.logger.error('Failed to display character selection menu', error)
-      await interaction.reply({
-        content: '❌ キャラクター取得中にエラーが発生しました。',
-        flags: MessageFlags.Ephemeral
-      })
+      await interaction.editReply({ content: '❌ キャラクター取得中にエラーが発生しました。' })
     }
   }
 
@@ -99,12 +94,12 @@ export class CharacterThreadService extends BaseCommandService implements discor
    * キャラクター選択メニューを作成（現行仕様）
    */
   private createCharacterSelectMenu(
-    characters: Array<{ characterName?: string; characterId: string; gameSystemId?: string }>
+    characters: Array<{ characterName?: string; characterId: string }>, rebind: boolean
   ): StringSelectMenuBuilder {
     const options = characters.slice(0, 25).map((character) => ({
       label: character.characterName || 'Unknown Character',
-      value: character.characterId,
-      description: `${character.gameSystemId || 'Unknown System'} - ID: ${character.characterId}`,
+      value: (rebind ? 'rebind:' : 'split:') + character.characterId,
+      description: '分離表示（シート画像と操作パネル） · ' + character.characterId,
       emoji: '🎭'
     }))
 

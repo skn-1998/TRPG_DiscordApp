@@ -354,5 +354,15 @@ export default defineConfig(
       '@typescript-eslint/unbound-method': 'off'
     }
   },
+  {
+    files: ['src/domains/character/character.integration.spec.ts'],
+    rules: {
+      'jest/no-standalone-expect': ['error', {
+        additionalTestBlockFunctions: ['withPreviewTransactions', 'withPreviewTransactions.each', 'replicaTest', 'replicaTest.each', 'liveDiscord']
+      }],
+      // MongoDB構成や障害注入を変えたケース固有の追加検査は警告として残す。
+      'jest/no-conditional-expect': 'warn'
+    }
+  },
   eslintConfigPrettier
 )

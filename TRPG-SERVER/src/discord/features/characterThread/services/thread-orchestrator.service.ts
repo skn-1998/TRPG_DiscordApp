@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common'
+import { SplitGuideWorker } from '../../characterSheet/services/split-guide.worker'
 import { CharacterEntity, resolveCharacterState } from '../../../../domains/character/models/character.entity'
 import { CharacterService } from '../../../../domains/character/character.service'
 import { EventPayload } from '../../../../events/contracts'
@@ -24,7 +25,8 @@ export class ThreadOrchestratorService {
     private readonly threadManager: ThreadManagerService,
     private readonly characterEmbed: CharacterEmbedService,
     private readonly threadInteraction: ThreadInteractionService,
-    private readonly characterService: CharacterService
+    private readonly characterService: CharacterService,
+    private readonly splitGuides: SplitGuideWorker
   ) {
     this.logger.debug('Thread orchestrator service initialized')
   }
@@ -47,17 +49,20 @@ export class ThreadOrchestratorService {
         displayType
       }
 
-      // 同じ述語の3適用点（L2）: event 経路の副作用直前で止める。
-      if (isMaterializedWithoutChannel(character)) {
+      const selected = payload.splitSelection
+      if (payload.source === 'character-thread-select' && !selected) return
+      if (!selected && isMaterializedWithoutChannel(character)) {
         this.logger.warn(
           `Thread creation skipped: character ${character.characterId} is materialized but discordChannelId is not linked`
         )
-        // この return が発火した場合、同じ discord.thread.create.requested を購読する
-        // HubThreadEventListener は 30 秒 poll のうえ Hub remains none… を error 出力する
-        // （現状は producer 2つとも上流でガード済みのため到達不能）。
         return
       }
 
+      if (selected) {
+        if (payload.source !== 'character-thread-select' || character.discordUserId !== creatorId) return
+        const state = await this.characterService.splitStateForOwner(character.characterId, creatorId)
+        if (!state || state.bindingGeneration !== selected.generation || state.publicationState !== 'unpublished' || state.binding) return
+      }
       // 1. スレッド作成
       const result = await this.threadManager.createCharacterThread(request, character)
 
@@ -67,6 +72,13 @@ export class ThreadOrchestratorService {
 
       // 2. スレッドIDをキャラクターに保存（discordThreadId が正。E-6a: deprecated threadId への二重書きは廃止）
       this.logger.log(`[ORCHESTRATOR] Updating character ${character.characterId} with threadId: ${result.threadId}`)
+      if (selected) {
+        const bound = await this.characterService.recordSplitThread(character.characterId, creatorId, {
+          ...selected, guildId, parentId: channelId, threadId: result.threadId
+        })
+        if (bound) void this.splitGuides.wake(character.characterId, creatorId)
+        return
+      }
       await this.characterService.update(character.characterId, {
         discordThreadId: result.threadId
       })

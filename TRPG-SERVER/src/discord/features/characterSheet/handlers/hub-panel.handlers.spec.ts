@@ -34,7 +34,7 @@ describe('hub select / panel handlers', () => {
   it('selectは共有hubを編集せずephemeral panelをreplyする', async () => {
     const palette = [roll('r1', '日本語 グループ')]
     const groupToken = createGroupSelect(palette, channelId)!.options[0].value
-    const characterService = { findByChannelId: jest.fn().mockResolvedValue({ palette }) }
+    const characterService = { findLegacyHubByChannelId: jest.fn().mockResolvedValue({ palette }) }
     const handler = new HubGroupSelectHandler(
       characterService as unknown as CharacterService,
       builder as unknown as HubDiscordViewBuilder
@@ -64,7 +64,7 @@ describe('hub select / panel handlers', () => {
     const palette = [resource('hp', 'resource')]
     const groupToken = createGroupSelect(palette, channelId)!.options[0].value
     const characterService = {
-      findByChannelId: jest.fn().mockResolvedValue({ palette, discordUserId: 'owner-1' })
+      findLegacyHubByChannelId: jest.fn().mockResolvedValue({ palette, discordUserId: 'owner-1' })
     }
     const handler = new HubGroupSelectHandler(
       characterService as unknown as CharacterService,
@@ -91,7 +91,7 @@ describe('hub select / panel handlers', () => {
     const palette = [resource('hp', 'resource')]
     const groupToken = createGroupSelect(palette, channelId)!.options[0].value
     const characterService = {
-      findByChannelId: jest.fn().mockResolvedValue({ palette, discordUserId: 'owner-1' })
+      findLegacyHubByChannelId: jest.fn().mockResolvedValue({ palette, discordUserId: 'owner-1' })
     }
     const handler = new HubGroupSelectHandler(
       characterService as unknown as CharacterService,
@@ -115,7 +115,7 @@ describe('hub select / panel handlers', () => {
 
   it('その他…はephemeral group browserをreplyする', async () => {
     const palette = Array.from({ length: 25 }, (_, index) => roll(`r${index}`, `group ${index}`))
-    const characterService = { findByChannelId: jest.fn().mockResolvedValue({ palette }) }
+    const characterService = { findLegacyHubByChannelId: jest.fn().mockResolvedValue({ palette }) }
     const handler = new HubGroupSelectHandler(
       characterService as unknown as CharacterService,
       builder as unknown as HubDiscordViewBuilder
@@ -138,7 +138,7 @@ describe('hub select / panel handlers', () => {
     const palette = Array.from({ length: 21 }, (_, index) => roll(`r${index}`, 'group'))
     const groupId = createGroupSelect(palette, channelId)!.options[0].value
     const nextId = createEphemeralPanel({ channelId, palette, groupId, canMutate: true, page: 1 }).page.next!.customId
-    const characterService = { findByChannelId: jest.fn().mockResolvedValue({ palette }) }
+    const characterService = { findLegacyHubByChannelId: jest.fn().mockResolvedValue({ palette }) }
     const handler = new HubPanelNavigationHandler(
       characterService as unknown as CharacterService,
       builder as unknown as HubDiscordViewBuilder
@@ -161,7 +161,7 @@ describe('hub select / panel handlers', () => {
     const palette = [resource('hp', 'resource')]
     const customId = HubPanelCustomId.create(channelId, 'resource', 1)
     const characterService = {
-      findByChannelId: jest
+      findLegacyHubByChannelId: jest
         .fn()
         .mockResolvedValueOnce({ palette, discordUserId: 'owner-1' })
         .mockResolvedValueOnce({ palette, discordUserId: '' })
@@ -191,7 +191,7 @@ describe('hub select / panel handlers', () => {
     await handler.execute(emptyOwnerInteraction)
     await handler.execute(undefinedOwnerInteraction)
 
-    expect(characterService.findByChannelId).toHaveBeenCalledTimes(3)
+    expect(characterService.findLegacyHubByChannelId).toHaveBeenCalledTimes(3)
     expect(builder.buildPanel).toHaveBeenNthCalledWith(1, expect.objectContaining({ status: 'actions' }))
     expect(builder.buildPanel).toHaveBeenNthCalledWith(2, expect.objectContaining({ status: 'no-authorized-actions' }))
     expect(builder.buildPanel).toHaveBeenNthCalledWith(3, expect.objectContaining({ status: 'no-authorized-actions' }))
@@ -200,7 +200,7 @@ describe('hub select / panel handlers', () => {
   it('group browser navigationは24件単位の次pageをupdateする', async () => {
     const palette = Array.from({ length: 25 }, (_, index) => roll(`r${index}`, `group ${index}`))
     const nextId = createGroupBrowser({ channelId, palette, page: 1 }).page.next!.customId
-    const characterService = { findByChannelId: jest.fn().mockResolvedValue({ palette }) }
+    const characterService = { findLegacyHubByChannelId: jest.fn().mockResolvedValue({ palette }) }
     const handler = new HubGroupBrowserNavigationHandler(
       characterService as unknown as CharacterService,
       builder as unknown as HubDiscordViewBuilder

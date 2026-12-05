@@ -115,8 +115,13 @@ jobs:
         run: pnpm --filter trpg-server --fail-if-no-match run lint:check
 
   integration:
-    runs-on: ubuntu-latest
+    # The pinned Chromium headless shell supports Ubuntu 24.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        mongo-replica-set: ['0', '1']
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -133,5 +138,11 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Install Chromium for preview integration tests
+        if: matrix.mongo-replica-set == '1'
+        run: pnpm --filter @trpg/sheet-image-worker --fail-if-no-match exec playwright-core install --with-deps --only-shell chromium
+
       - name: Run server integration tests
+        env:
+          TEST_MONGO_REPLICA_SET: ${{ matrix.mongo-replica-set }}
         run: pnpm --filter trpg-server --fail-if-no-match run test:integration

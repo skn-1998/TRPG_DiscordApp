@@ -5,9 +5,14 @@ import {
   HttpException,
   Injectable,
   NotFoundException,
+  Optional,
+  Logger,
   UnprocessableEntityException
 } from '@nestjs/common'
 import type { SheetMergeConflictWire } from '@trpg/api-contract'
+import { TypedEventService } from '../../../core/events/typed-event.service'
+import { resourceReceipt, type ResourceReceipt, type SplitDeltaRequest } from '../../../domains/character/repositories/split-resource.repository'
+import { interactionCreatedAt, isSplitInteractionAcceptable } from '../../../domains/character/repositories/split-interaction'
 import { evaluateTemplate, RESERVED_PARTS_KEY_IDS, rollOnCreateSpec, UNSAFE_PARTS_KEYS } from '@trpg/sheet-engine'
 import type { SheetField, SheetTemplate } from '@trpg/sheet-engine'
 import { formatPaletteLabel } from '@trpg/sheet-projection'
@@ -158,18 +163,27 @@ export function resolveHubPreparationErrorCode(error: unknown): string | undefin
 
 type MergeConflictPayload = SheetMergeConflictWire['conflicts'][number]
 
+type SplitDeltaResult = ResourceReceipt | { state: 'busy' | 'rejected' }
+
 @Injectable()
 export class CharacterSheetOperationService {
+  private readonly deltaRuns = new Map<string, Promise<SplitDeltaResult>>()
   constructor(
     private readonly characterRepository: CharacterRepository,
     private readonly templateService: CharacterSheetTemplateService,
     private readonly materializer: SheetMaterializerService,
-    private readonly diceExecutionService: DiceExecutionService
+    private readonly diceExecutionService: DiceExecutionService,
+    @Optional() private readonly events?: TypedEventService
   ) {}
+
+  private wakeControl(character: Pick<CharacterEntity, 'characterId' | 'discordUserId'>) {
+    void this.events?.emit('character.sheet.values.saved', { characterId: character.characterId, owner: character.discordUserId })
+      .catch(() => Logger.warn('操作パネルの値更新を再走査で反映します', CharacterSheetOperationService.name))
+  }
 
   /** Discord hub 境界向けの materialized character 読み取り。legacy は明示的に対象外とする。 */
   async getHubCharacter(characterId: string): Promise<HubProjectionCharacter | null> {
-    const character = await this.characterRepository.findById(characterId)
+    const character = await this.characterRepository.findById(characterId, 'legacy-hub')
     if (character === null || resolveCharacterState(character) !== 'materialized') return null
     // none は publication CAS 後に解決し、決定的失敗を publishing->error として記録できるようにする。
     if (character.hub?.status === 'none' || (!character.discordThreadId && !character.hub?.threadId)) {
@@ -184,7 +198,7 @@ export class CharacterSheetOperationService {
    * repository に hub worker 固有の query を持ち込まず、Phase 2 の単一プロセス運用では全件取得後に絞る。
    */
   async findHubRefreshCandidates(now = new Date()): Promise<CharacterEntity[]> {
-    const characters = await this.characterRepository.findAll()
+    const characters = await this.characterRepository.findAll(undefined, 'legacy-hub')
     return characters.filter((character) => {
       if (resolveCharacterState(character) !== 'materialized' || character.hub?.status !== 'active') return false
       const pending = character.hub.pendingRevision ?? 0
@@ -290,6 +304,7 @@ export class CharacterSheetOperationService {
       )
 
       if (saved !== null) {
+        this.wakeControl(saved)
         return {
           character: saved,
           revision: this.requireSheet(saved).revision,
@@ -303,6 +318,101 @@ export class CharacterSheetOperationService {
     }
 
     throw this.retryConflict(input.characterId)
+  }
+
+  private prepareResourceDelta(current: CharacterEntity, template: CharacterSheetTemplateEntity,
+    input: Pick<ApplyResourceDeltaInput, 'delta' | 'paletteKey'>, appliedInteractionIds: string[]) {
+    const sheet = this.requireSheet(current)
+    // min/max advisory 化後の delta 0 は値を変えず revision と冪等枠だけを消費するが、適用済み interaction の replay は先行する noOp 短絡が受けるため、このガードは未処理の delta 0 だけを拒否する。
+    // 新規 revision の宣言は sheet-engine の publish/save 共通の deltas nonzero 検査が閉じており、ここは共通検査導入前に保存済みの旧 palette を防御する。
+    if (input.delta === 0) {
+      throw new UnprocessableEntityException('delta must not be zero')
+    }
+    const paletteEntry = this.findResourcePaletteEntry(current.palette ?? [], input.paletteKey, input.delta)
+    const engineTemplate = toEngineTemplate(template)
+    const trackRangePolicy = new TrackRangePolicy(engineTemplate)
+    const field = this.findTopLevelField(engineTemplate, paletteEntry.fieldRef.uid)
+    this.assertResourceField(field)
+
+    trackRangePolicy.assertFiniteTrackValues(sheet.values, sheet.values)
+    const evaluated = this.evaluateTemplateOrThrow(engineTemplate, sheet.values)
+    const currentValue = this.requireFiniteResourceValue(field, evaluated.values[field.uid])
+
+    const beforeEffectiveValue = trackRangePolicy.resolveEffectiveValue(field, sheet.values[field.uid], currentValue)
+    const values = { ...sheet.values }
+    this.addToOtherPart(values, field.uid, currentValue, input.delta)
+    trackRangePolicy.assertFiniteTrackValues(sheet.values, values)
+
+    const afterEvaluation = this.evaluateTemplateOrThrow(engineTemplate, values)
+    const afterValue = this.requireFiniteResourceValue(field, afterEvaluation.values[field.uid])
+    const afterEffectiveValue = trackRangePolicy.resolveEffectiveValue(field, values[field.uid], afterValue)
+    const materialized = this.materializeOrThrow(template, current, values)
+    const savePayload = this.toSavePayload(materialized, sheet.revision + 1, appliedInteractionIds)
+    return { savePayload, beforeEffectiveValue, afterEffectiveValue }
+  }
+
+  async previousSplitResource(interactionId: string, actorId: string, publicationId: string, threadId: string, parentId: string | null) {
+    const record = await this.characterRepository.resourceReceipts.findTransferred(interactionId)
+    if (!record) return null
+    return record.actorId === actorId && record.publicationId === publicationId && record.threadId === threadId && record.parentId === parentId
+      ? record : { state: 'rejected' as const }
+  }
+
+  async applySplitResourceDelta(input: SplitDeltaRequest): Promise<SplitDeltaResult> {
+    const key = [input.characterId, input.actorId, input.interactionId].join('/')
+    const existing = this.deltaRuns.get(key)
+    if (existing) return existing
+    const run = this.changeSplitResource(input).finally(() => this.deltaRuns.delete(key))
+    this.deltaRuns.set(key, run)
+    return run
+  }
+
+  private async knownSplitResource(input: SplitDeltaRequest) {
+    const known = await this.characterRepository.resourceReceipts.known(input.interactionId, input.characterId)
+    if (!known) return null
+    return known.characterId === input.characterId && known.actorId === input.actorId && known.publicationId === input.publicationId &&
+      known.threadId === input.threadId && known.parentId === input.parentId ? known : { state: 'rejected' as const }
+  }
+
+  private async changeSplitResource(input: SplitDeltaRequest): Promise<SplitDeltaResult> {
+    const receipts = this.characterRepository.resourceReceipts
+    const known = await this.knownSplitResource(input)
+    if (known) return known
+    const started = Date.now()
+    if (!isSplitInteractionAcceptable(interactionCreatedAt(input.interactionId), started)) return { state: 'rejected' }
+    for (let attempt = 1; attempt <= MAX_SAVE_ATTEMPTS && Date.now() - started < SAVE_RETRY_BUDGET_MS; attempt++) {
+      if (!await receipts.allowed(input)) return (await receipts.reject(input)) ?? { state: 'busy' }
+      const current = await this.findMaterializedById(input.characterId)
+      const template = await this.resolvePinnedTemplate(current)
+      let computed: ReturnType<typeof this.prepareResourceDelta>
+      try { computed = this.prepareResourceDelta(current, template, input, current.appliedInteractionIds ?? []) }
+      catch (error) {
+        if (error instanceof HttpException && error.getStatus() < 500) return (await receipts.reject(input)) ?? { state: 'busy' }
+        throw error
+      }
+      const revision = current.sheet!.revision
+      const receipt = resourceReceipt(input, { state: 'applied', before: computed.beforeEffectiveValue, after: computed.afterEffectiveValue, revision: revision + 1 })
+      let applied: ResourceReceipt | null = null
+      try {
+        if (await this.characterRepository.saveSheetMaterialized(input.characterId, computed.savePayload, revision, { input, receipt })) applied = receipt
+      } catch (error) {
+        // The conditional update stores the value and its receipt together, even if its reply is lost.
+        const settled = await this.knownSplitResource(input)
+        if (!settled) throw error
+        if (settled.state !== 'applied') return settled
+        applied = settled
+      }
+      if (applied) {
+        this.wakeControl({ characterId: applied.characterId, discordUserId: applied.actorId })
+        // ここで本人に結果を返す。照合済みの転記は定期走査からも再開できる。
+        void receipts.transfer(applied).catch(() => Logger.warn('リソース受付の転記を再走査へ引き継ぎます', CharacterSheetOperationService.name))
+        return applied
+      }
+      const settled = await this.knownSplitResource(input)
+      if (settled) return settled
+      try { await receipts.transferPending(input.characterId, attempt === 1 ? 1 : undefined) } catch { return { state: 'busy' } }
+    }
+    return { state: 'busy' }
   }
 
   async applyResourceDelta(input: ApplyResourceDeltaInput): Promise<ApplyResourceDeltaResult> {
@@ -328,32 +438,8 @@ export class CharacterSheetOperationService {
         }
       }
 
-      // min/max advisory 化後の delta 0 は値を変えず revision と冪等枠だけを消費するが、適用済み interaction の replay は先行する noOp 短絡が受けるため、このガードは未処理の delta 0 だけを拒否する。
-      // 新規 revision の宣言は sheet-engine の publish/save 共通の deltas nonzero 検査が閉じており、ここは共通検査導入前に保存済みの旧 palette を防御する。
-      if (input.delta === 0) {
-        throw new UnprocessableEntityException('delta must not be zero')
-      }
-      const paletteEntry = this.findResourcePaletteEntry(current.palette ?? [], input.paletteKey, input.delta)
-      const engineTemplate = toEngineTemplate(template)
-      const trackRangePolicy = new TrackRangePolicy(engineTemplate)
-      const field = this.findTopLevelField(engineTemplate, paletteEntry.fieldRef.uid)
-      this.assertResourceField(field)
-
-      trackRangePolicy.assertFiniteTrackValues(sheet.values, sheet.values)
-      const evaluated = this.evaluateTemplateOrThrow(engineTemplate, sheet.values)
-      const currentValue = this.requireFiniteResourceValue(field, evaluated.values[field.uid])
-
-      const beforeEffectiveValue = trackRangePolicy.resolveEffectiveValue(field, sheet.values[field.uid], currentValue)
-      const values = { ...sheet.values }
-      this.addToOtherPart(values, field.uid, currentValue, input.delta)
-      trackRangePolicy.assertFiniteTrackValues(sheet.values, values)
-
-      const afterEvaluation = this.evaluateTemplateOrThrow(engineTemplate, values)
-      const afterValue = this.requireFiniteResourceValue(field, afterEvaluation.values[field.uid])
-      const afterEffectiveValue = trackRangePolicy.resolveEffectiveValue(field, values[field.uid], afterValue)
       const appliedInteractionIds = [...(current.appliedInteractionIds ?? []), input.interaction.id].slice(-20)
-      const materialized = this.materializeOrThrow(template, current, values)
-      const savePayload = this.toSavePayload(materialized, sheet.revision + 1, appliedInteractionIds)
+      const { savePayload, beforeEffectiveValue, afterEffectiveValue } = this.prepareResourceDelta(current, template, input, appliedInteractionIds)
       const saved = await this.characterRepository.saveSheetMaterialized(
         current.characterId,
         savePayload,
@@ -361,6 +447,7 @@ export class CharacterSheetOperationService {
       )
 
       if (saved !== null) {
+        this.wakeControl(saved)
         return {
           character: saved,
           revision: this.requireSheet(saved).revision,
@@ -431,6 +518,7 @@ export class CharacterSheetOperationService {
       throw this.staleRevisionConflict(input.characterId)
     }
 
+    this.wakeControl(saved)
     return {
       character: saved,
       revision: this.requireSheet(saved).revision,
@@ -460,7 +548,7 @@ export class CharacterSheetOperationService {
   }
 
   private async getPendingActiveHub(characterId: string): Promise<CharacterEntity | null> {
-    const character = await this.characterRepository.findById(characterId)
+    const character = await this.characterRepository.findById(characterId, 'legacy-hub')
     if (character?.hub?.status !== 'active' || !character.hub.messageId) return null
     const pendingRevision = character.hub.pendingRevision ?? 0
     const appliedRevision = character.hub.appliedRevision ?? 0

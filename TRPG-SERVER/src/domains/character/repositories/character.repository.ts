@@ -1,6 +1,11 @@
 import { Injectable } from '@nestjs/common'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { SplitResourceRepository, resourceFilter, type ResourceReceipt, type SplitDeltaRequest } from './split-resource.repository'
+import { receiptCapacity } from './split-interaction'
+import { CharacterCleanupRepository } from './character-cleanup.repository'
+import { duplicateThreadReservation, recordWithdrawPredecessor } from './character-publication.repository'
 import { InjectModel } from '@nestjs/mongoose'
-import type { CharacterSheetVisibility } from '@trpg/api-contract'
+import type { CharacterSheetVisibility, DiscordSheetDraft, DiscordSheetPublication } from '@trpg/api-contract'
 import { Model, UpdateQuery, UpdateWithAggregationPipeline } from 'mongoose'
 import { Repository } from 'src/core/interfaces/repository.interface'
 import { CHARACTER_MODEL, CharacterDocument, UpdatePrimary } from '../models/character.model'
@@ -27,12 +32,19 @@ import {
 /**
  * キャラクターリポジトリの実装
  */
+const legacyHubFilter = { discordSheet: { $exists: false } } as const
+
 @Injectable()
 export class CharacterRepository implements Repository<LegacyCharacterEntity, string> {
+  readonly resourceReceipts: SplitResourceRepository
+  readonly cleanup: CharacterCleanupRepository
   constructor(
     @InjectModel(CHARACTER_MODEL)
     private readonly characterModel: Model<CharacterDocument>
-  ) {}
+  ) {
+    this.resourceReceipts = new SplitResourceRepository(characterModel)
+    this.cleanup = new CharacterCleanupRepository(characterModel)
+  }
 
   private normalizeCharacter(character: CharacterEntity | null): CharacterEntity | null {
     if (character === null) return null
@@ -69,9 +81,20 @@ export class CharacterRepository implements Repository<LegacyCharacterEntity, st
       'appliedInteractionIds'
     ] as const
     const forbiddenField = forbiddenFields.find((field) => Object.prototype.hasOwnProperty.call(data, field))
+    if (Object.keys(data).some((key) => key === 'discordSheet' || key.startsWith('discordSheet.'))) {
+      throw new TypeError('Legacy write cannot update discordSheet')
+    }
     if (forbiddenField !== undefined) {
       throw new TypeError(`Legacy write cannot update ${forbiddenField}`)
     }
+  }
+
+  private protectSplitBinding(data: Partial<LegacyCharacterEntity>) {
+    const destination = Object.fromEntries(['discordThreadId', 'discordChannelId'].flatMap(key => {
+      const value = data[key as 'discordThreadId' | 'discordChannelId']
+      return value === undefined ? [] : [[key, value]]
+    }))
+    return Object.keys(destination).length ? { $or: [{ 'discordSheet.binding': { $exists: false } }, destination] } : {}
   }
 
   private prepareLegacyWrite(data: Partial<LegacyCharacterEntity>): Partial<LegacyCharacterEntity> {
@@ -132,7 +155,176 @@ export class CharacterRepository implements Repository<LegacyCharacterEntity, st
     materializedCharacterEntitySchema.parse(entity)
     const createdCharacter = new this.characterModel(entity)
     const saved = await createdCharacter.save()
-    return this.normalizeCharacter(saved.toObject())!
+    return this.normalizeCharacter(saved.toObject({ useProjection: true }))!
+  }
+
+  async rebindChoices(owner: string) {
+    return this.characterModel.find({ discordUserId: owner, 'discordSheet.schemaVersion': 1, 'discordSheet.binding': { $exists: true } })
+      .sort({ updatedAt: -1 }).limit(25).select({ _id: 0, characterId: 1, characterName: 1 }).lean().exec()
+  }
+
+  async selectRebindTarget(characterId: string, owner: string, target: NonNullable<DiscordSheetPublication['binding']>, managesTarget: boolean) {
+    const s = await this.findDiscordSheetForOwner(characterId, owner)
+    if (!s?.binding || (!managesTarget && s.createdThreadId !== target.threadId)) return false
+    const candidate = { generation: s.bindingGeneration, candidateRef: randomUUID(), target }
+    return (await this.characterModel.updateOne({ characterId, discordUserId: owner, 'discordSheet.bindingGeneration': s.bindingGeneration,
+      'discordSheet.binding': s.binding, 'discordSheet.pendingRebind': { $exists: false } }, { $set: { 'discordSheet.rebindCandidate': candidate } })).modifiedCount === 1
+  }
+
+  async threadCreationChoices(owner: string) {
+    return this.characterModel.find({ discordUserId: owner, 'discordSheet.schemaVersion': 1,
+      'discordSheet.publicationState': 'unpublished', 'discordSheet.binding': { $exists: false }, discordThreadId: { $in: [null, ''] }
+    }).sort({ updatedAt: -1 }).limit(25).select({ _id: 0, characterId: 1, characterName: 1 }).lean().exec()
+  }
+
+  async bindNewSplitThread(characterId: string, owner: string, input: {
+    interactionId: string; generation: number; guildId: string; threadId: string; parentId: string
+  }): Promise<boolean> {
+    const { interactionId, generation, guildId, threadId, parentId } = input
+    await this.characterModel.init()
+    const updated = await this.characterModel.updateOne({
+      characterId, discordUserId: owner, 'discordSheet.schemaVersion': 1, 'discordSheet.bindingGeneration': generation,
+      'discordSheet.publicationState': 'unpublished', 'discordSheet.binding': { $exists: false },
+      'discordSheet.pendingInitialization': { $exists: false }, discordThreadId: { $in: [null, ''] }
+    }, { $set: { discordThreadId: threadId, discordChannelId: parentId, 'discordSheet.createdThreadId': threadId, 'discordSheet.reservedThreadIds': [threadId], 'discordSheet.binding': { threadId, parentId, guildId },
+      'discordSheet.pendingInitialization': { interactionId, generation }  } }).exec().catch(error => {
+      if (duplicateThreadReservation(error)) return null
+      throw error
+    })
+    return updated?.modifiedCount === 1
+  }
+
+  async reserveSplitGuide(characterId: string, owner: string, interactionId: string, generation: number) {
+    const state = await this.findDiscordSheetForOwner(characterId, owner)
+    const binding = state?.binding
+    if (!binding || state.pendingInitialization?.interactionId !== interactionId) return false
+    const updated = await this.characterModel.updateOne({
+      characterId, discordUserId: owner, discordThreadId: binding.threadId, 'discordSheet.binding': binding,
+      'discordSheet.schemaVersion': 1, 'discordSheet.bindingGeneration': generation,
+      'discordSheet.pendingInitialization.interactionId': interactionId, 'discordSheet.pendingInitialization.generation': generation,
+      'discordSheet.publicationState': 'unpublished', 'discordSheet.operationFenceVersion': state.operationFenceVersion,
+      'discordSheet.viewMessage.state': 'none', 'discordSheet.controlDelivery.state': 'none'
+    }, {
+      $set: { 'discordSheet.publicationState': 'guide',
+        'discordSheet.viewMessage': { state: 'reserved', opId: randomBytes(16).toString('base64url') },
+        'discordSheet.controlDelivery': { state: 'reserved', opId: randomBytes(16).toString('base64url') } },
+      $inc: { 'discordSheet.operationFenceVersion': 1, 'discordSheet.publicationVersion': 1 },
+      $unset: { 'discordSheet.pendingInitialization': '' }
+    }).exec()
+    return updated.modifiedCount === 1
+  }
+
+  async guideWorkCandidates() {
+    return this.characterModel.find({ 'discordSheet.schemaVersion': 1, $or: [
+      { 'discordSheet.pendingInitialization': { $exists: true } },
+      { 'discordSheet.repair': { $exists: true } },
+      { 'discordSheet.publicationState': { $in: ['applying', 'withdrawing'] } },
+      { 'discordSheet.publicationState': { $in: ['published', 'awaitingRepair'] }, 'discordSheet.controlDelivery.state': 'delivered',
+        'discordSheet.publishedImage': { $exists: true }, 'discordSheet.activeSettings': { $exists: true },
+        $expr: { $or: [{ $ne: ['$sheet.revision', '$discordSheet.deliveredPanelRevision'] },
+          { $ne: [{ $ifNull: ['$discordSheet.controlMetadataRevision', 0] }, { $ifNull: ['$discordSheet.appliedControlMetadataRevision', 0] }] },
+          { $and: [{ $eq: ['$discordSheet.viewMessage.state', 'missing'] },
+            { $ne: [{ $ifNull: ['$discordSheet.controlDelivery.linkedMessageId', null] }, null] }] }] },
+        $or: [{ 'discordSheet.panelSync': { $exists: false } }, { 'discordSheet.panelSync.state': 'blocked', 'discordSheet.panelSync.reason': 'discord-403' },
+          { 'discordSheet.panelSync.state': 'waiting', 'discordSheet.panelSync.retryAt': { $lte: new Date() } }] },
+      { 'discordSheet.publicationState': 'guide', $or: [
+        { 'discordSheet.viewMessage.state': 'reserved' }, { 'discordSheet.controlDelivery.state': 'reserved' },
+        { 'discordSheet.viewMessage.state': 'delivered', 'discordSheet.controlDelivery.state': 'delivered',
+          $expr: { $or: [{ $ne: ['$discordSheet.viewMessage.linkedMessageId', '$discordSheet.controlDelivery.messageId'] },
+            { $ne: ['$discordSheet.controlDelivery.linkedMessageId', '$discordSheet.viewMessage.messageId'] }] } }
+      ] }
+    ] }).select({ characterId: 1, discordUserId: 1, _id: 0 }).lean().exec()
+  }
+
+  async recoverGuideSends() {
+    // 単一Nestの起動時、前プロセスが消費済みの送信権からPOSTを再開しない。
+    for (const side of ['viewMessage', 'controlDelivery'] as const) {
+      const key = 'discordSheet.' + side + '.state'
+      await this.characterModel.updateMany({ 'discordSheet.schemaVersion': 1, 'discordSheet.publicationState': 'guide', [key]: 'sending' },
+        { $set: { [key]: 'uncertain' } }).exec()
+    }
+  }
+
+  async claimGuideSide(characterId: string, generation: number, side: 'viewMessage' | 'controlDelivery', opId: string) {
+    const key = 'discordSheet.' + side
+    const result = await this.characterModel.updateOne({
+      characterId, 'discordSheet.publicationState': 'guide', 'discordSheet.bindingGeneration': generation,
+      'discordSheet.deletedThreadId': { $exists: false }, [key + '.state']: 'reserved', [key + '.opId']: opId,
+      $or: [{ [key + '.retryAt']: { $exists: false } }, { [key + '.retryAt']: { $lte: new Date() } }]
+    }, { $set: { [key + '.state']: 'sending' }, $unset: { [key + '.retryAt']: '' } }).exec()
+    return result.modifiedCount === 1
+  }
+
+  async claimGuideLink(characterId: string, s: DiscordSheetPublication, side: 'viewMessage' | 'controlDelivery', opId: string) {
+    const target = s[side]
+    if (!s.binding || target.state !== 'delivered' || (target.linkRetryAt && +target.linkRetryAt > Date.now())) return false
+    const result = await this.characterModel.updateOne({ characterId, 'discordSheet.publicationState': 'guide',
+      'discordSheet.bindingGeneration': s.bindingGeneration, 'discordSheet.binding': s.binding,
+      'discordSheet.deletedThreadId': { $ne: s.binding.threadId }, 'discordSheet.repair': { $exists: false },
+      'discordSheet.viewMessage': s.viewMessage, 'discordSheet.controlDelivery': s.controlDelivery
+    }, { $set: { ['discordSheet.' + side]: { state: 'sending', opId, messageId: target.messageId, attempts: target.linkAttempts ?? 0 } } })
+    return result.modifiedCount === 1
+  }
+
+  async finishGuideSide(characterId: string, generation: number, side: 'viewMessage' | 'controlDelivery', opId: string,
+    next: DiscordSheetPublication['viewMessage'] | { state: 'missing'; messageId: string; opId: string }) {
+    const key = 'discordSheet.' + side
+    const nextVersion = { $add: ['$discordSheet.publicationVersion', 1] }
+    const changes = next.state === 'missing' ? [{ $set: {
+      [key]: { state: 'missing', messageId: { $literal: next.messageId }, opId: { $literal: opId }, missingGeneration: nextVersion },
+      'discordSheet.publicationVersion': nextVersion, 'discordSheet.operationFenceVersion': { $add: ['$discordSheet.operationFenceVersion', 1] },
+      ...(side === 'controlDelivery' && { 'discordSheet.actionGeneration': { $add: ['$discordSheet.actionGeneration', 1] }, 'discordSheet.effectivePanelRefs': [] })
+    } }] : { $set: { [key]: next, ...(side === 'controlDelivery' && next.state === 'delivered' ? {
+      'hub.messageId': next.messageId, 'hub.status': 'active'
+    } : {}) } }
+    const result = await this.characterModel.updateOne({
+      characterId, 'discordSheet.publicationState': 'guide', 'discordSheet.bindingGeneration': generation,
+      [key + '.state']: 'sending', [key + '.opId']: opId
+    }, changes).exec()
+    if (!result.modifiedCount && ['delivered', 'none', 'reserved', 'missing'].includes(next.state)) {
+      return recordWithdrawPredecessor(this.characterModel, characterId, generation, side === 'viewMessage' ? 'view' : 'control',
+        opId, 'messageId' in next ? next.messageId : undefined, next.state === 'missing')
+    }
+    return result.modifiedCount === 1
+  }
+
+  async findDiscordSheetForOwner(characterId: string, discordUserId: string): Promise<DiscordSheetPublication | null> {
+    const character = await this.characterModel
+      .findOne({ characterId, discordUserId, 'discordSheet.schemaVersion': 1 })
+      .select({ discordSheet: 1, _id: 0 })
+      .lean()
+      .exec()
+    return character?.discordSheet ?? null
+  }
+
+  async saveDiscordSheetDraft(
+    characterId: string,
+    discordUserId: string,
+    baseSettingsRevision: number,
+    sheetRevision: number,
+    draft: DiscordSheetDraft
+  ): Promise<boolean> {
+    const result = await this.characterModel
+      .updateOne(
+        {
+          characterId,
+          discordUserId,
+          'discordSheet.schemaVersion': 1,
+          'discordSheet.settingsRevision': baseSettingsRevision,
+          'sheet.revision': sheetRevision
+        },
+        { $set: { 'discordSheet.draftSettings': draft }, $inc: { 'discordSheet.settingsRevision': 1 } }
+      )
+      .exec()
+    return result.modifiedCount === 1
+  }
+
+  async findDiscordSheetDraftSource(characterId: string, discordUserId: string) {
+    return this.characterModel
+      .findOne({ characterId, discordUserId, 'discordSheet.schemaVersion': 1 })
+      .select({ _id: 0, sheet: 1, palette: 1, 'discordSheet.settingsRevision': 1 })
+      .lean()
+      .exec()
   }
 
   /**
@@ -142,7 +334,8 @@ export class CharacterRepository implements Repository<LegacyCharacterEntity, st
   async saveSheetMaterialized(
     characterId: string,
     payload: SaveSheetMaterializedPayload,
-    expectedRevision: number
+    expectedRevision: number,
+    split?: { input: SplitDeltaRequest; receipt: ResourceReceipt }
   ): Promise<CharacterEntity | null> {
     this.assertCanonicalProjection(payload)
     saveSheetMaterializedPayloadSchema.parse(payload)
@@ -150,22 +343,25 @@ export class CharacterRepository implements Repository<LegacyCharacterEntity, st
       throw new TypeError('pendingRevision must equal expectedRevision + 1')
     }
     const appliedInteractionIds = payload.appliedInteractionIds.slice(-20)
+    const updates = {
+      'sheet.values': payload.values,
+      computedCache: payload.computedCache,
+      palette: payload.palette,
+      status: payload.status,
+      parameter: payload.parameter,
+      skill: payload.skill,
+      item: payload.item,
+      description: payload.description,
+      'hub.pendingRevision': payload.pendingRevision,
+      appliedInteractionIds
+    }
     const character = await this.characterModel
       .findOneAndUpdate(
-        { characterId, 'sheet.revision': expectedRevision },
+        { characterId, 'sheet.revision': expectedRevision, ...(split && { ...resourceFilter(split.input),
+          'discordSheet.pendingDeltas._id': { $ne: split.receipt._id }, $expr: receiptCapacity(split.receipt, updates) }) },
         {
-          $set: {
-            'sheet.values': payload.values,
-            computedCache: payload.computedCache,
-            palette: payload.palette,
-            status: payload.status,
-            parameter: payload.parameter,
-            skill: payload.skill,
-            item: payload.item,
-            description: payload.description,
-            'hub.pendingRevision': payload.pendingRevision,
-            appliedInteractionIds
-          },
+          ...(split && { $push: { 'discordSheet.pendingDeltas': split.receipt } }),
+          $set: updates,
           $inc: { 'sheet.revision': 1 }
         },
         { new: true }
@@ -226,7 +422,7 @@ export class CharacterRepository implements Repository<LegacyCharacterEntity, st
         .map(([key, value]) => [`hub.${key}`, value])
     )
     const character = await this.characterModel
-      .findOneAndUpdate({ characterId, ...filter }, { $set: update }, { new: true })
+      .findOneAndUpdate({ characterId, ...legacyHubFilter, ...filter }, { $set: update }, { new: true })
       .lean()
       .exec()
     return this.normalizeCharacter(character)
@@ -236,8 +432,8 @@ export class CharacterRepository implements Repository<LegacyCharacterEntity, st
    * IDによってキャラクターを検索する（インデックス最適化済み）
    * @param id キャラクターID
    */
-  async findById(id: string): Promise<CharacterEntity | null> {
-    return this.normalizeCharacter(await this.characterModel.findOne({ characterId: id }).lean().exec())
+  async findById(id: string, source?: 'legacy-hub'): Promise<CharacterEntity | null> {
+    return this.normalizeCharacter(await this.characterModel.findOne({ characterId: id, ...(source && legacyHubFilter) }).lean().exec())
   }
 
   /**
@@ -264,11 +460,11 @@ export class CharacterRepository implements Repository<LegacyCharacterEntity, st
    * ChannelIDによってキャラクターを検索する（インデックス最適化済み）
    * @param channelId DiscordチャンネルID
    */
-  async findByChannelId(channelId: string): Promise<CharacterEntity | null> {
+  async findByChannelId(channelId: string, source?: 'legacy-hub'): Promise<CharacterEntity | null> {
     // S-1: スレッド内のダイス/技能/能力ロールは channelId からキャラを引いて
     // status/skill/parameter/gameSystemId を再解決するため、projection に含める。
     const character = await this.characterModel
-      .findOne({ discordChannelId: channelId })
+      .findOne({ discordChannelId: channelId, ...(source && legacyHubFilter) })
       .select(
         'characterId characterName discordChannelId attributes primaryAttributes status skill parameter gameSystemId palette discordUserId hub.status createdAt updatedAt'
       )
@@ -281,9 +477,9 @@ export class CharacterRepository implements Repository<LegacyCharacterEntity, st
    * 条件に一致するすべてのキャラクターを検索する
    * @param filter フィルター条件
    */
-  async findAll(filter?: Partial<CharacterEntity>): Promise<CharacterEntity[]> {
+  async findAll(filter?: Partial<CharacterEntity>, source?: 'legacy-hub'): Promise<CharacterEntity[]> {
     const characters = await this.characterModel
-      .find(filter || {})
+      .find({ ...filter, ...(source && legacyHubFilter) })
       .lean()
       .exec()
     return this.normalizeCharacters(characters)
@@ -306,7 +502,7 @@ export class CharacterRepository implements Repository<LegacyCharacterEntity, st
   async update(id: string, updateData: Partial<LegacyCharacterEntity>): Promise<CharacterEntity | null> {
     const update = this.buildLegacyUpdate(updateData)
     return this.normalizeCharacter(
-      await this.characterModel.findOneAndUpdate({ characterId: id }, update, { new: true }).lean().exec()
+      await this.characterModel.findOneAndUpdate({ characterId: id, ...this.protectSplitBinding(updateData) }, update, { new: true }).lean().exec()
     )
   }
 
@@ -320,7 +516,7 @@ export class CharacterRepository implements Repository<LegacyCharacterEntity, st
   ): Promise<CharacterEntity | null> {
     const update = this.buildLegacyUpdate(updateData)
     const character = await this.characterModel
-      .findOneAndUpdate({ characterId: id, discordUserId }, update, { new: true })
+      .findOneAndUpdate({ characterId: id, discordUserId, ...this.protectSplitBinding(updateData) }, update, { new: true })
       .lean()
       .exec()
     return this.normalizeCharacter(character)
@@ -337,7 +533,7 @@ export class CharacterRepository implements Repository<LegacyCharacterEntity, st
   ): Promise<CharacterEntity | null> {
     const update = this.buildLegacyUpdate(updateData)
     const character = await this.characterModel
-      .findOneAndUpdate({ discordChannelId: channelId }, update, { new: true })
+      .findOneAndUpdate({ discordChannelId: channelId, ...this.protectSplitBinding(updateData) }, update, { new: true })
       .lean()
       .exec()
     return this.normalizeCharacter(character)
@@ -380,16 +576,14 @@ export class CharacterRepository implements Repository<LegacyCharacterEntity, st
    * @param id キャラクターID
    */
   async remove(id: string): Promise<CharacterEntity | null> {
-    return this.normalizeCharacter(await this.characterModel.findOneAndDelete({ characterId: id }).lean().exec())
+    return this.normalizeCharacter(await this.cleanup.remove({ characterId: id }))
   }
 
   /**
    * 所有者条件付きでキャラクターを削除する（HTTP公開操作用）
    */
   async removeForOwner(id: string, discordUserId: string): Promise<CharacterEntity | null> {
-    return this.normalizeCharacter(
-      await this.characterModel.findOneAndDelete({ characterId: id, discordUserId }).lean().exec()
-    )
+    return this.normalizeCharacter(await this.cleanup.remove({ characterId: id, discordUserId }))
   }
 
   /**
@@ -397,7 +591,8 @@ export class CharacterRepository implements Repository<LegacyCharacterEntity, st
    * @param channelId DiscordチャンネルID
    */
   async removeByChannelId(channelId: string): Promise<void> {
-    await this.characterModel.deleteOne({ discordChannelId: channelId }).exec()
+    const target = await this.characterModel.findOne({ discordChannelId: channelId }).select('characterId').lean().exec()
+    if (target) await this.cleanup.remove({ characterId: target.characterId, discordChannelId: channelId })
   }
 
   /**

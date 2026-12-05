@@ -21,7 +21,7 @@ export class HubPanelNavigationHandler extends ButtonInteractionHandler {
 
   async execute(interaction: ButtonInteraction): Promise<void> {
     const parsed = HubPanelCustomId.parse(interaction.customId)
-    const character = parsed ? await this.characterService.findByChannelId(parsed.channelId) : null
+    const character = parsed ? await this.characterService.findLegacyHubByChannelId(parsed.channelId) : null
     if (parsed === null || character === null) {
       await interaction.update({ content: '❌ パネルを更新できません。', components: [] })
       return

@@ -14,6 +14,9 @@ export class DiceRollText {
   @Prop({ required: true, unique: true })
   textId: string
 
+  @Prop({ required: false, unique: true, sparse: true })
+  interactionId?: string
+
   @Prop({ required: true })
   discordChannelId: string
 

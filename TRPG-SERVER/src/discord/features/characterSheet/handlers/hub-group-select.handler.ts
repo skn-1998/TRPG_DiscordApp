@@ -29,7 +29,7 @@ export class HubGroupSelectHandler extends SelectMenuInteractionHandler {
       return
     }
 
-    const character = await this.characterService.findByChannelId(channelId)
+    const character = await this.characterService.findLegacyHubByChannelId(channelId)
     if (character === null) {
       await interaction.reply({ content: '❌ キャラクターが見つかりません。', flags: MessageFlags.Ephemeral })
       return

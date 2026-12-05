@@ -13,6 +13,7 @@ const sleep = (milliseconds: number): Promise<void> => new Promise((resolve) => 
 export default async function globalSetup(): Promise<void> {
   const runId = `${process.pid}-${Date.now()}`
   const databaseName = `${process.env.TEST_DB_NAME || 'trpg_test_db'}_${runId}`
+  const replicaSet = process.env.TEST_MONGO_REPLICA_SET === '1'
   let containerId: string | undefined
   let ownsLock = false
 
@@ -41,7 +42,8 @@ export default async function globalSetup(): Promise<void> {
       '127.0.0.1::27017',
       '--label',
       `trpg.test.run=${runId}`,
-      'mongo:7'
+      'mongo:7',
+      ...(replicaSet ? ['--replSet', 'test-rs', '--bind_ip_all'] : [])
     ])
 
     const portOutput = docker(['port', containerId, '27017/tcp'])
@@ -60,10 +62,18 @@ export default async function globalSetup(): Promise<void> {
       await sleep(500)
     }
     if (!ready) throw new Error('MongoDB container did not become ready within 60 seconds')
+    if (replicaSet) {
+      docker(['exec', containerId, 'mongosh', '--quiet', '--eval',
+        "rs.initiate({_id:'test-rs',members:[{_id:0,host:'localhost:27017'}]})"])
+      while (docker(['exec', containerId, 'mongosh', '--quiet', '--eval', 'db.hello().isWritablePrimary']) !== 'true') {
+        if (Date.now() >= deadline) throw new Error('Isolated replica set did not elect a primary')
+        await sleep(500)
+      }
+    }
 
     const state: MongoContainerRuntimeState = {
       containerId,
-      mongoUri: `mongodb://127.0.0.1:${port}/${databaseName}`,
+      mongoUri: `mongodb://127.0.0.1:${port}/${databaseName}${replicaSet ? '?directConnection=true' : ''}`,
       runId
     }
 
