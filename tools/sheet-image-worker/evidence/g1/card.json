@@ -1,0 +1,22 @@
+{
+  "scenario": "card",
+  "elapsedMs": 950,
+  "containerPeakBytes": 451309568,
+  "pages": [
+    {
+      "file": "card-1.png",
+      "width": 1200,
+      "height": 1570,
+      "bytes": 92093,
+      "sha256": "4fcbbf9ce8f7a56a09678ca019b425ae6dfd60333e91ddeafa5fcc53d571e5c8"
+    },
+    {
+      "file": "card-2.png",
+      "width": 1200,
+      "height": 1302,
+      "bytes": 80455,
+      "sha256": "6faf96d31c5f15cc478a4995a2b1caefb0b1c3419a752be686d203c21b906715"
+    }
+  ],
+  "diagnostics": []
+}
