@@ -18,7 +18,8 @@ export function FieldLayout({
   onPartsChange,
   renderField,
   fieldConstraintMessages,
-  creationRollReroll
+  creationRollReroll,
+  view
 }: {
   fields: ReadonlyArray<FieldLayoutEntry>
   layout: ResolvedSectionLayout
@@ -28,6 +29,7 @@ export function FieldLayout({
   renderField: FieldRendererProps['renderField']
   fieldConstraintMessages: ReadonlyMap<string, string>
   creationRollReroll: FieldRendererProps['creationRollReroll']
+  view?: FieldRendererProps['view']
 }) {
   return (
     <div
@@ -44,6 +46,7 @@ export function FieldLayout({
           renderField={renderField}
           fieldConstraintMessages={fieldConstraintMessages}
           creationRollReroll={creationRollReroll}
+          view={view}
         />
       ) : fields.map(({ field, fieldIndex, displayValue, trackMax }) => {
         const span = layout.mode === 'grid' ? resolveGridSpan(field, layout.columns) : null
@@ -65,6 +68,7 @@ export function FieldLayout({
               renderField={renderField}
               warning={fieldConstraintMessages.get(field.uid)}
               creationRollReroll={creationRollReroll}
+              view={view}
             />
           </div>
         )

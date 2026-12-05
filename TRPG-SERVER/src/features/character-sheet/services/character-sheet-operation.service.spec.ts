@@ -1,6 +1,7 @@
 import { ConflictException, NotFoundException, UnprocessableEntityException } from '@nestjs/common'
 import { sheetMergeConflictSchema, type SheetMergeConflictWire } from '@trpg/api-contract'
 import * as sheetEngine from '@trpg/sheet-engine'
+import type { TypedEventService } from '../../../core/events/typed-event.service'
 import type { SheetField } from '@trpg/sheet-engine'
 import {
   type CharacterEntity,
@@ -37,6 +38,8 @@ describe('CharacterSheetOperationService', () => {
   }
 
   const template: CharacterSheetTemplateEntity = {
+    layouts: [],
+    defaultLayoutId: null,
     templateId: 'template-1',
     status: 'published',
     version: '1.0.0',
@@ -339,7 +342,9 @@ describe('CharacterSheetOperationService', () => {
     }
     const pinnedTemplateService = new CharacterSheetTemplateService(
       templateRepository as unknown as CharacterSheetTemplateRepository,
-      validationPort
+      validationPort,
+      {} as import('../../../domains/character-sheet-template/pdf/pdf-layout.service').PdfLayoutService,
+      { emit: jest.fn().mockResolvedValue(undefined) } as unknown as TypedEventService
     )
 
     return new CharacterSheetOperationService(

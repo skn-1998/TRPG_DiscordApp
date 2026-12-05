@@ -37,6 +37,8 @@ const character: CharacterWire = {
   }
 }
 const template: CharacterSheetTemplateEntity = {
+  layouts: [],
+  defaultLayoutId: null,
   templateId: 'template-1',
   name: '探索者テンプレート',
   version: '1.0.0',

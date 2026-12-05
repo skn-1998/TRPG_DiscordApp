@@ -33,10 +33,13 @@ describe('CharacterSheetTemplateController', () => {
     visibility: 'private',
     authorDiscordUserId: 'user-1',
     sections: [],
+    layouts: [],
+    defaultLayoutId: null,
     tables: [],
     settings: { rounding: 'floor' },
     draftRevision: 1
   }
+  const saveResponse = { ...template, layoutReport: { warnings: [] } }
 
   const jwtAuthGuardMock = {
     canActivate: jest.fn((context: ExecutionContext) => {
@@ -67,6 +70,7 @@ describe('CharacterSheetTemplateController', () => {
       findOne: jest.fn(),
       resolvePinnedRevision: jest.fn(),
       update: jest.fn(),
+      updateLayouts: jest.fn(),
       publish: jest.fn(),
       remove: jest.fn()
     }
@@ -99,13 +103,13 @@ describe('CharacterSheetTemplateController', () => {
   })
 
   it('POST /sheet-templates は JWT の discordUserId を author として service に渡す', async () => {
-    service.create.mockResolvedValue(template)
+    service.create.mockResolvedValue(saveResponse)
 
     const dto = { name: 'Template', authorDiscordUserId: 'client-user' } as any
     const result = await controller.create(dto, requestFromGuard())
 
     expect(service.create).toHaveBeenCalledWith(dto, 'user-1')
-    expect(result).toBe(template)
+    expect(result).toBe(saveResponse)
   })
 
   it('POST /sheet-templates は複数の BadRequest 診断を details に非損失で載せる', async () => {
@@ -125,16 +129,16 @@ describe('CharacterSheetTemplateController', () => {
   })
 
   it('POST /sheet-templates/:id/fork は 201 で id と discordUserId を fork に渡す', async () => {
-    service.fork.mockResolvedValue(template)
+    service.fork.mockResolvedValue(saveResponse)
 
     const response = await request(app.getHttpServer()).post('/sheet-templates/template-1/fork').expect(201)
 
-    expect(response.body).toStrictEqual(template)
+    expect(response.body).toStrictEqual(saveResponse)
     expect(service.fork).toHaveBeenCalledWith('template-1', 'user-1')
   })
 
   it('POST /sheet-templates/:id/fork は body の visibility を無視して 2 引数で service.fork へ委譲する', async () => {
-    service.fork.mockResolvedValue(template)
+    service.fork.mockResolvedValue(saveResponse)
 
     await request(app.getHttpServer())
       .post('/sheet-templates/template-1/fork')
@@ -228,11 +232,108 @@ describe('CharacterSheetTemplateController', () => {
 
   it('PUT /sheet-templates/:id は draftRevision 付き body を service に渡す', async () => {
     const dto = { draftRevision: 1, name: 'Updated' }
-    service.update.mockResolvedValue({ ...template, name: 'Updated' })
+    service.update.mockResolvedValue({ ...saveResponse, name: 'Updated' })
 
     await controller.update({ id: 'template-1' }, dto, requestFromGuard())
 
     expect(service.update).toHaveBeenCalledWith('template-1', dto, 'user-1')
+  })
+
+  it('C-40: PUT /sheet-templates/:id は応答 body に layoutReport を載せる', async () => {
+    service.update.mockResolvedValue(saveResponse)
+
+    // Test intent: controller が保存警告を entity 応答から落とす退行を検出する。
+    const response = await request(app.getHttpServer())
+      .put('/sheet-templates/template-1')
+      .send({ draftRevision: 1 })
+      .expect(200)
+
+    expect(response.body.layoutReport).toStrictEqual({ warnings: [] })
+  })
+
+  it('U-20: PUT は layouts 内の未知キー columns を whitelist で落とさず service に渡す', async () => {
+    service.update.mockResolvedValue(saveResponse)
+    const dto = {
+      draftRevision: 1,
+      layouts: [{ id: 'layout_a', name: 'Layout A', base: { pattern: 'stack' }, columns: 3 }],
+      defaultLayoutId: 'layout_a'
+    }
+
+    // Test intent: DTO の nested validation 導入で未確定語彙を HTTP 境界が削る退行を検出する。
+    await request(app.getHttpServer()).put('/sheet-templates/template-1').send(dto).expect(200)
+
+    expect(service.update.mock.calls[0][1].layouts?.[0]).toMatchObject({ columns: 3 })
+  })
+
+  it('U-20: PUT の shape 不正は 400 details に layouts path を載せる', async () => {
+    service.update.mockRejectedValueOnce(new BadRequestException([
+      'layouts[0].name: Invalid sheet layout shape: expected string'
+    ]))
+
+    // Test intent: 実 pipe を通った生 JSON の shape 診断を HTTP 応答で失う退行を検出する。
+    const response = await request(app.getHttpServer())
+      .put('/sheet-templates/template-1')
+      .send({ draftRevision: 1, layouts: [{ id: 'a' }], defaultLayoutId: 'a' })
+      .expect(400)
+
+    expect(response.body.details).toEqual([
+      expect.objectContaining({ message: expect.stringContaining('layouts[0].name') })
+    ])
+    expect(service.update).toHaveBeenCalledWith(
+      'template-1',
+      expect.objectContaining({ layouts: [{ id: 'a' }] }),
+      'user-1'
+    )
+  })
+
+  it('C-40: PATCH /sheet-templates/:id/layouts は 3 キーを渡し layoutReport を返す', async () => {
+    const dto = {
+      draftRevision: 1,
+      layouts: [{ id: 'layout_a', name: 'Layout A', base: { pattern: 'stack' } }],
+      defaultLayoutId: 'layout_a'
+    }
+    service.updateLayouts.mockResolvedValue({ ...saveResponse, layouts: dto.layouts, defaultLayoutId: 'layout_a' })
+
+    // Test intent: route の委譲先・認証 user・警告付き応答のいずれかを落とす退行を HTTP 境界で検出する。
+    const response = await request(app.getHttpServer())
+      .patch('/sheet-templates/template-1/layouts')
+      .send(dto)
+      .expect(200)
+
+    expect(service.updateLayouts).toHaveBeenCalledWith('template-1', dto, 'user-1')
+    expect(response.body.layoutReport).toStrictEqual({ warnings: [] })
+  })
+
+  it('T-36/T-35: PATCH は宣言済みキーを service へ渡し、宣言外キーは pipe が落とす', async () => {
+    const dto = {
+      draftRevision: 1,
+      layouts: [{ id: 'layout_a', name: 'Layout A', base: { pattern: 'stack' } }],
+      defaultLayoutId: 'layout_a',
+      sections: [],
+      foo: 'x'
+    }
+    service.updateLayouts.mockResolvedValue({ ...saveResponse, layouts: dto.layouts, defaultLayoutId: 'layout_a' })
+
+    // Test intent: controller が 3 キーだけを拾う、または PATCH 専用 DTO へ替えて sections を部分適用する退行を検出する。
+    await request(app.getHttpServer())
+      .patch('/sheet-templates/template-1/layouts')
+      .send(dto)
+      .expect(200)
+
+    const calls = service.updateLayouts.mock.calls
+    expect(calls[0]?.[1]).toEqual(expect.objectContaining({ sections: [] }))
+    expect(calls[0]?.[1]).not.toHaveProperty('foo')
+  })
+
+  it('PATCH /sheet-templates/:id/layouts は guard が user を載せない場合 401', async () => {
+    guardUser = null
+
+    // Test intent: layouts-only route だけ認証 user の抽出を迂回する退行を検出する。
+    await request(app.getHttpServer())
+      .patch('/sheet-templates/template-1/layouts')
+      .send({ draftRevision: 1, layouts: [], defaultLayoutId: null })
+      .expect(401)
+    expect(service.updateLayouts).not.toHaveBeenCalled()
   })
 
   it('POST /sheet-templates/:id/publish は publish に委譲する', async () => {

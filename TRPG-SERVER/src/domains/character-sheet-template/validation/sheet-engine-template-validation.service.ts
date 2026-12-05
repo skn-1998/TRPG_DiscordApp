@@ -31,6 +31,6 @@ export class SheetEngineTemplateValidationService implements TemplateValidationP
   }
 }
 
-function formatValidationIssue(issue: TemplatePublishValidationIssue): string {
+export function formatValidationIssue(issue: TemplatePublishValidationIssue): string {
   return issue.path === undefined ? issue.message : `${issue.path}: ${issue.message}`
 }

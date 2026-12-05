@@ -24,12 +24,62 @@ export interface TemplateIndex {
   tablesById: Map<string, SheetTemplate['tables'][number]>;
 }
 
+export interface TemplateFieldEntry {
+  field: SheetField;
+  sectionId: string;
+  sectionIndex: number;
+  parentListUid?: string;
+}
+
 export function fieldCandidateKeys(uid: string, path: string, id: string): string[] {
   return [uid, path, id];
 }
 
 export function canonicalFieldPath(sectionId: string, fieldId: string): string {
   return `${sectionId}.${fieldId}`;
+}
+
+/**
+ * ひな形の直下項目と欄の列を、入れ子の欄まで含めて uid で索引する。
+ *
+ * この走査を参照検査と差分正規化で共有し、欄の深さによる参照集合のずれを防ぐ。
+ * Boundary: buildTemplateIndex の fieldsByUid に欄の列を入れると evaluator の解決が変わるため、別関数として並べる。
+ */
+export function collectTemplateFields(template: SheetTemplate): Map<string, TemplateFieldEntry> {
+  const entries = new Map<string, TemplateFieldEntry>();
+
+  for (const [sectionIndex, section] of template.sections.entries()) {
+    for (const field of section.fields) {
+      collectField(field, section.id, sectionIndex, undefined, entries);
+    }
+  }
+
+  return entries;
+}
+
+/** まとまりの直下にある項目・欄。欄の列ではない。rows が指せる対象はこれで決まり、幅の正規化ではこの述語に grid と単純項目の判定（normalize 側）が重なる。 */
+export function isSectionLevelEntry(entry: TemplateFieldEntry): boolean {
+  return entry.parentListUid === undefined;
+}
+
+function collectField(
+  field: SheetField,
+  sectionId: string,
+  sectionIndex: number,
+  parentListUid: string | undefined,
+  entries: Map<string, TemplateFieldEntry>,
+): void {
+  entries.set(field.uid, {
+    field,
+    sectionId,
+    sectionIndex,
+    ...(parentListUid === undefined ? {} : { parentListUid }),
+  });
+  if (field.type !== 'list') return;
+
+  for (const itemField of field.itemFields) {
+    collectField(itemField, sectionId, sectionIndex, field.uid, entries);
+  }
 }
 
 export function readAliasedValue(record: Record<string, unknown>, keys: readonly string[]): unknown {

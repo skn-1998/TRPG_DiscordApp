@@ -1,0 +1,26 @@
+# docker compose -f docker-compose.yml -f docker-compose.pdf.yml up --build
+# MongoDB must be a replica set/mongos. The worker has no public port.
+services:
+  nestjs:
+    environment:
+      PDF_WORKER_URL: http://pdf-worker:3138
+      PDF_WORKER_SECRET: ${PDF_WORKER_SECRET:?Set a random secret of at least 24 characters}
+      PDF_STORAGE_ROOT: /var/lib/trpg/pdf-assets
+    volumes:
+      - pdf_assets:/var/lib/trpg/pdf-assets
+  pdf-worker:
+    build:
+      context: .
+      dockerfile: tools/pdf-worker/Dockerfile
+    environment:
+      PDF_WORKER_SECRET: ${PDF_WORKER_SECRET:?Set a random secret of at least 24 characters}
+    mem_limit: 512m
+    pids_limit: 32
+    read_only: true
+    tmpfs: [/tmp:size=16m]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    networks: [app-network]
+    restart: unless-stopped
+volumes:
+  pdf_assets:

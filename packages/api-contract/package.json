@@ -16,6 +16,7 @@
     "test": "jest --runInBand"
   },
   "dependencies": {
+    "@trpg/sheet-engine": "workspace:*",
     "zod": "4.1.11"
   },
   "devDependencies": {

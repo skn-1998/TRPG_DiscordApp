@@ -7,11 +7,13 @@ import { AppConfigService } from './config/config.service'
 import { Logger } from '@nestjs/common'
 import { DiscordFacadeService } from './discord/discord-facade.service'
 import { getErrorMessage } from './shared/utils/error-helpers'
+import { configureRequestBodyParsers } from './core/http/request-body-parsers'
 
 async function bootstrap() {
   try {
     // AppModuleを初期化する際に{logger: ['error', 'warn']}を追加して、起動時のログを減らす
-    const app = await NestFactory.create(AppModule)
+    const app = await NestFactory.create(AppModule, { bodyParser: false })
+    configureRequestBodyParsers(app)
 
     // ConfigServiceを取得
     const configService = app.get(AppConfigService)

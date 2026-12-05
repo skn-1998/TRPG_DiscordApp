@@ -30,7 +30,8 @@ jest.mock('./api/sheetTemplateApi.server', () => ({
   deleteSheetTemplate: jest.fn(),
   forkSheetTemplate: jest.fn(),
   publishSheetTemplate: jest.fn(),
-  updateSheetTemplate: jest.fn()
+  updateSheetTemplate: jest.fn(),
+  updateSheetTemplateLayouts: jest.fn()
 }))
 
 jest.mock('./utils/v3Template', () => {
@@ -51,7 +52,8 @@ import {
   deleteSheetTemplate,
   forkSheetTemplate,
   publishSheetTemplate,
-  updateSheetTemplate
+  updateSheetTemplate,
+  updateSheetTemplateLayouts
 } from './api/sheetTemplateApi.server'
 import {
   createCharacter,
@@ -59,7 +61,8 @@ import {
   deleteTemplate,
   forkTemplate,
   importTemplate,
-  saveTemplateDraft
+  saveTemplateDraft,
+  saveTemplateLayouts
 } from './actions'
 import type { CharacterSheetTemplateEntity, CreateSheetTemplateRequest } from './types/v3'
 import { normalizeTemplateReferences } from './utils/v3Template'
@@ -79,6 +82,7 @@ const mockedNormalizeTemplateLayout = jest.mocked(normalizeTemplateLayout)
 const mockedNormalizeTemplateReferences = jest.mocked(normalizeTemplateReferences)
 const mockedPublishSheetTemplate = jest.mocked(publishSheetTemplate)
 const mockedUpdateSheetTemplate = jest.mocked(updateSheetTemplate)
+const mockedUpdateSheetTemplateLayouts = jest.mocked(updateSheetTemplateLayouts)
 
 const template: CharacterSheetTemplateEntity = {
   templateId: 'template-1',
@@ -92,6 +96,8 @@ const template: CharacterSheetTemplateEntity = {
   forkedFrom: { templateId: 'source-template', version: '1.0.0' },
   license: 'CC BY 4.0',
   sections: [{ id: 'basic', label: '基本情報', fields: [] }],
+  layouts: [{ id: 'table_play', name: '卓用', base: { pattern: '01' } }],
+  defaultLayoutId: 'table_play',
   tables: [{ id: 'job', rows: [{ key: 'detective', result: '探偵' }] }],
   settings: { rounding: 'ceil' },
   status: 'draft',
@@ -99,6 +105,9 @@ const template: CharacterSheetTemplateEntity = {
   createdAt: '2026-08-01T00:00:00.000Z',
   updatedAt: '2026-08-06T00:00:00.000Z'
 }
+
+// Invariant: 公開済みの payload は、template の 13 の鍵（作成の要求 `CreateSheetTemplateRequest` の鍵）がすべて値を持つ形のまま status だけを変える（見せ方だけの保存が 3 キーの外の鍵を送らないことを、値のある鍵で見分けるため）。
+const publishedTemplate: CharacterSheetTemplateEntity = { ...template, status: 'published' }
 
 beforeEach(() => {
   mockedRequireJwt.mockResolvedValue(undefined)
@@ -132,6 +141,28 @@ describe('characterTemplate actions', () => {
     expect(mockedRequireJwt).toHaveBeenCalledTimes(1)
     expect(mockedForkSheetTemplate).toHaveBeenCalledWith('template-1')
     expect(mockedRedirect).toHaveBeenCalledWith('/templates/forked-template-1/edit')
+  })
+
+  it('PDF対応付けの修復件数は遷移先の案内に渡し、複製後の保存要求を発行しない', async () => {
+    mockedForkSheetTemplate.mockResolvedValue({ ...template, templateId: 'forked-template-1', pdfRepairCount: 2 })
+
+    await forkTemplate('template-1')
+
+    expect(mockedRedirect).toHaveBeenCalledWith('/templates/forked-template-1/edit?pdfRepairCount=2')
+    expect(mockedCreateSheetTemplate).not.toHaveBeenCalled()
+    expect(mockedUpdateSheetTemplate).not.toHaveBeenCalled()
+    expect(mockedUpdateSheetTemplateLayouts).not.toHaveBeenCalled()
+  })
+
+  it('案内用の修復件数が渡されてもdraft保存payloadに永続化しない', async () => {
+    const transient = { ...template, pdfRepairCount: 2 }
+    mockedUpdateSheetTemplate.mockResolvedValue(template)
+
+    await saveTemplateDraft('template-1', 'autosave', transient)
+
+    expect(mockedUpdateSheetTemplate).toHaveBeenCalledTimes(1)
+    expect(mockedUpdateSheetTemplate.mock.calls[0][1]).not.toHaveProperty('pdfRepairCount')
+    expect(mockedUpdateSheetTemplate.mock.calls[0][1]).not.toHaveProperty('layoutReport')
   })
 
   it('importTemplate は式参照の後に layout を正規化して create する', async () => {
@@ -404,6 +435,7 @@ describe('characterTemplate actions', () => {
     })
 
     expect(mockedRequireJwt).toHaveBeenCalledTimes(1)
+    // Test intent: toUpdateRequest の明示列挙から M-1 の 2 キーが抜け、保存要求で消える退行を検出する。
     expect(mockedUpdateSheetTemplate).toHaveBeenCalledWith('template-1', {
       draftRevision: 7,
       name: '探索者テンプレート',
@@ -415,6 +447,8 @@ describe('characterTemplate actions', () => {
       forkedFrom: { templateId: 'source-template', version: '1.0.0' },
       license: 'CC BY 4.0',
       sections: [{ id: 'basic', label: '基本情報', fields: [] }],
+      layouts: [{ id: 'table_play', name: '卓用', base: { pattern: '01' } }],
+      defaultLayoutId: 'table_play',
       tables: [{ id: 'job', rows: [{ key: 'detective', result: '探偵' }] }],
       settings: { rounding: 'ceil' }
     })
@@ -546,6 +580,101 @@ describe('characterTemplate actions', () => {
     mockedExtractApiErrorMessages.mockReturnValue(['保存に失敗しました'])
 
     await expect(saveTemplateDraft('template-1', 'autosave', template)).resolves.toEqual({
+      conflict: false,
+      messages: ['保存に失敗しました'],
+      retryable
+    })
+  })
+
+  it('saveTemplateLayouts の成功時は見せ方の 3 キーだけを layouts の経路へ渡し、PUT と publish を呼ばない', async () => {
+    // Test intent: layout-contract-2026-09-27.md の契約 C-14・C-28・C-29・T-55 の、公開済みのひな形の見せ方だけの保存が構造の鍵を送らないことを、作成の要求の 13 の鍵がすべて値を持つ payload から選んだ要求で固定する。要求は toStrictEqual で比べる（toEqual は値が undefined の鍵を見ないので、3 キーの外の鍵が undefined で混ざっても通る）。
+    const updated: CharacterSheetTemplateEntity = { ...publishedTemplate, draftRevision: 8 }
+    mockedUpdateSheetTemplateLayouts.mockResolvedValue(updated)
+
+    await expect(saveTemplateLayouts('template-1', publishedTemplate)).resolves.toEqual({ template: updated })
+
+    expect(mockedRequireJwt).toHaveBeenCalledTimes(1)
+    expect(mockedUpdateSheetTemplateLayouts.mock.calls).toStrictEqual([['template-1', { draftRevision: 7, layouts: [{ id: 'table_play', name: '卓用', base: { pattern: '01' } }], defaultLayoutId: 'table_play' }]])
+    expect(mockedUpdateSheetTemplate).not.toHaveBeenCalled()
+    expect(mockedPublishSheetTemplate).not.toHaveBeenCalled()
+  })
+
+  it('saveTemplateLayouts は見せ方が 0 件の既定の null を落とさずに送る', async () => {
+    // Test intent: layout-contract-2026-09-27.md の契約 C-04 の、見せ方が 0 件で既定が null の保存を、null を省いたり undefined に変えたりせずに送ることを固定する（server は 3 キーのどれかが欠けると 400 にする）。
+    const payload: CharacterSheetTemplateEntity = { ...publishedTemplate, layouts: [], defaultLayoutId: null }
+    mockedUpdateSheetTemplateLayouts.mockResolvedValue({ ...payload, draftRevision: 8 })
+
+    await saveTemplateLayouts('template-1', payload)
+
+    expect(mockedUpdateSheetTemplateLayouts.mock.calls).toStrictEqual([['template-1', { draftRevision: 7, layouts: [], defaultLayoutId: null }]])
+  })
+
+  it('saveTemplateLayouts の 409 は conflict true と抽出メッセージを返す', async () => {
+    // Test intent: layout-contract-2026-09-27.md の契約 C-26 の、版が合わない見せ方だけの保存（409）を、下書きの保存と同じ競合の形で返すことを固定する。
+    const error = { response: { status: 409 } }
+    mockedUpdateSheetTemplateLayouts.mockRejectedValue(error)
+    mockedExtractApiErrorMessages.mockReturnValue(['draftRevision が競合しました'])
+
+    await expect(saveTemplateLayouts('template-1', publishedTemplate)).resolves.toEqual({
+      conflict: true,
+      messages: ['draftRevision が競合しました']
+    })
+  })
+
+  it('saveTemplateLayouts の 409 以外は conflict false と抽出メッセージを返す', async () => {
+    // Test intent: 409 と 429 を除く 4xx（ここでは 400）を競合にせず、抽出した文と再試行できないことを返す分類（下書きの保存と同じ分類の写し）を固定する。
+    const error = { response: { status: 400 } }
+    mockedUpdateSheetTemplateLayouts.mockRejectedValue(error)
+    mockedExtractApiErrorMessages.mockReturnValue([
+      'layouts route accepts only draftRevision, layouts and defaultLayoutId'
+    ])
+
+    await expect(saveTemplateLayouts('template-1', publishedTemplate)).resolves.toEqual({
+      conflict: false,
+      messages: ['layouts route accepts only draftRevision, layouts and defaultLayoutId'],
+      retryable: false
+    })
+  })
+
+  it('saveTemplateLayouts の network 断は定型文を返し、生メッセージを抽出しない', async () => {
+    // Test intent: 通信の断を定型文で返し、生の文を抽出しない分類（下書きの保存と同じ分類の写し）を固定する。
+    const error = new Error('connect ECONNREFUSED internal-api:3000')
+    mockedUpdateSheetTemplateLayouts.mockRejectedValue(error)
+    mockedExtractApiErrorMessages.mockReturnValue([error.message])
+
+    await expect(saveTemplateLayouts('template-1', publishedTemplate)).resolves.toEqual({
+      conflict: false,
+      messages: [GENERIC_NETWORK_ERROR_MESSAGE],
+      retryable: true
+    })
+    expect(mockedExtractApiErrorMessages).not.toHaveBeenCalled()
+  })
+
+  it('saveTemplateLayouts の 5xx は body が空メッセージでも定型文を返す', async () => {
+    // Test intent: 5xx の空の文を定型文で埋める分類（下書きの保存と同じ分類の写し）を、実物の抽出を通して固定する。空の文のままだと、編集画面はエラーも再試行のボタンも出せない。
+    const error = { response: { status: 503, data: { message: '' } } }
+    mockedUpdateSheetTemplateLayouts.mockRejectedValue(error)
+    mockedExtractApiErrorMessages.mockImplementation(actualExtractApiErrorMessages)
+
+    expect(actualExtractApiErrorMessages(error)).toEqual([])
+    await expect(saveTemplateLayouts('template-1', publishedTemplate)).resolves.toEqual({
+      conflict: false,
+      messages: [GENERIC_NETWORK_ERROR_MESSAGE],
+      retryable: true
+    })
+  })
+
+  it.each([
+    [429, true],
+    [503, true],
+    [422, false]
+  ])('saveTemplateLayouts の status %i は retryable=%s を返す', async (status, retryable) => {
+    // Test intent: 応答のある失敗のうち 429 と 5xx だけを再試行できるとする分類（下書きの保存と同じ分類の写し）を固定する。
+    const error = { response: { status } }
+    mockedUpdateSheetTemplateLayouts.mockRejectedValue(error)
+    mockedExtractApiErrorMessages.mockReturnValue(['保存に失敗しました'])
+
+    await expect(saveTemplateLayouts('template-1', publishedTemplate)).resolves.toEqual({
       conflict: false,
       messages: ['保存に失敗しました'],
       retryable

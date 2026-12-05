@@ -11,6 +11,10 @@ import {
 import { CharacterSheetTemplateRepository } from './repositories/character-sheet-template.repository'
 import { SheetEngineTemplateValidationService } from './validation/sheet-engine-template-validation.service'
 import { TEMPLATE_VALIDATION_PORT } from './validation/template-validation.port'
+import { PdfLayoutController } from './pdf/pdf-layout.controller'
+import { PdfLayoutService } from './pdf/pdf-layout.service'
+import { PdfParserService } from './pdf/pdf-parser.service'
+import { PdfStorageRepository } from './pdf/pdf-storage.repository'
 
 @Module({
   imports: [
@@ -23,16 +27,19 @@ import { TEMPLATE_VALIDATION_PORT } from './validation/template-validation.port'
     ]),
     AuthTokenModule
   ],
-  controllers: [CharacterSheetTemplateController],
+  controllers: [CharacterSheetTemplateController, PdfLayoutController],
   providers: [
     CharacterSheetTemplateService,
     CharacterSheetTemplateRepository,
     SheetEngineTemplateValidationService,
+    PdfLayoutService,
+    PdfParserService,
+    PdfStorageRepository,
     {
       provide: TEMPLATE_VALIDATION_PORT,
       useExisting: SheetEngineTemplateValidationService
     }
   ],
-  exports: [CharacterSheetTemplateService, CharacterSheetTemplateRepository]
+  exports: [CharacterSheetTemplateService, CharacterSheetTemplateRepository, PdfStorageRepository]
 })
 export class CharacterSheetTemplateModule {}

@@ -32,6 +32,8 @@ services:
       dockerfile: TRPG-SERVER/Dockerfile
       target: production  # 本番環境用のステージを指定
     container_name: TRPG-SERVER-PROD
+    volumes:
+      - sheet_private_images:/var/lib/trpg/sheet-images
     # 必須 env の正本は TRPG-SERVER/src/config/schemas/environment.schema.ts の
     # REQUIRED_VARIABLES（6 変数）。.env* は .dockerignore で image に入らないため
     # compose 外から供給する（例: docker compose --env-file TRPG-SERVER/.env -f docker-compose.prod.yml up）。
@@ -39,6 +41,7 @@ services:
     environment:
       NODE_ENV: production
       TOKEN: ${TOKEN:?TOKEN is required}
+      SHEET_IMAGE_STORAGE_ROOT: /var/lib/trpg/sheet-images
       DISCORD_APPLICATIONID: ${DISCORD_APPLICATIONID:?DISCORD_APPLICATIONID is required}
       DISCORD_SECRET: ${DISCORD_SECRET:?DISCORD_SECRET is required}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
@@ -86,3 +89,6 @@ networks:
   app-network:
     driver: bridge
     name: trpg-network-prod
+
+volumes:
+  sheet_private_images:

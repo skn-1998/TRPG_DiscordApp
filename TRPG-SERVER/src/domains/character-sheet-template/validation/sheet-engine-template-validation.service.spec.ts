@@ -26,6 +26,8 @@ describe('SheetEngineTemplateValidationService', () => {
     tags: [],
     visibility: 'public',
     authorDiscordUserId: 'user-1',
+    layouts: [],
+    defaultLayoutId: null,
     sections: [
       {
         id: 'main',

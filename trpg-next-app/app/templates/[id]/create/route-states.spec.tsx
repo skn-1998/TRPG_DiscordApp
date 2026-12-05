@@ -44,6 +44,8 @@ const publishedTemplate: CharacterSheetTemplateEntity = {
   sections: [],
   tables: [],
   settings: { rounding: 'floor' },
+  layouts: [],
+  defaultLayoutId: null,
   draftRevision: 1
 }
 

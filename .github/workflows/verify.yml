@@ -36,7 +36,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Build API contract
-        run: pnpm --filter @trpg/api-contract --fail-if-no-match run build
+        run: pnpm --filter @trpg/api-contract... --fail-if-no-match run build
 
       - name: Test API contract
         run: pnpm --filter @trpg/api-contract --fail-if-no-match run test

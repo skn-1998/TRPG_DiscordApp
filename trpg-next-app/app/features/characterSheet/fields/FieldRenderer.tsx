@@ -9,6 +9,7 @@ import type { ReactNode } from 'react'
 import { ListFieldEditor } from './ListFieldEditor'
 import { isPartsScalarField, PartsEditorPopover } from './PartsEditorPopover'
 import { isFiniteNumberInput } from './renderer-value'
+import { renderViewValue, type SheetViewOptions } from './SheetFieldView'
 import { TrackFieldView } from './TrackFieldView'
 
 export interface CreationRollReroll {
@@ -31,6 +32,7 @@ export interface FieldRendererProps {
   warning: string | undefined
   creationRollReroll: CreationRollReroll | undefined
   labelledBy?: string
+  view?: SheetViewOptions
 }
 
 export function FieldRenderer({
@@ -43,8 +45,21 @@ export function FieldRenderer({
   renderField,
   warning,
   creationRollReroll,
-  labelledBy
+  labelledBy,
+  view
 }: FieldRendererProps) {
+  if (view !== undefined) {
+    const control = renderViewValue(field, value, displayValue, trackMax, view, labelledBy)
+    if (warning === undefined) return control
+
+    return (
+      <Stack gap={4}>
+        {control}
+        {renderFieldWarning(field.uid, warning)}
+      </Stack>
+    )
+  }
+
   const hasPartsEditor = isPartsScalarField(field)
   const defaultNode = hasPartsEditor ? (
     <>

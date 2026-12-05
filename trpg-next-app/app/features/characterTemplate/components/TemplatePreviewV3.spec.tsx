@@ -38,6 +38,8 @@ function createPreviewTemplate(fields: SheetField[]): CharacterSheetTemplateEnti
     tags: [],
     visibility: 'private',
     authorDiscordUserId: 'discord-user-1',
+    layouts: [],
+    defaultLayoutId: null,
     sections: [{ id: 'main', label: 'メイン', fields }],
     tables: [],
     settings: { rounding: 'floor' },

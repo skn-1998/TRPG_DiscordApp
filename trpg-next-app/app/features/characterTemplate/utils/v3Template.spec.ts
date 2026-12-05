@@ -287,6 +287,8 @@ describe('normalizeTemplateReferences and toSheetTemplate', () => {
       license: 'MIT',
       status: 'draft',
       draftRevision: 7,
+      layouts: [{ id: 'table_play', name: '卓用', base: { pattern: '01' } }],
+      defaultLayoutId: 'table_play',
       sections: [
         {
           id: 'parameter',
@@ -306,6 +308,7 @@ describe('normalizeTemplateReferences and toSheetTemplate', () => {
       createdAt: '2026-07-08T00:00:00.000Z'
     }
 
+    // Test intent: toSheetTemplate の明示列挙から M-1 の 2 キーが抜け、編集写しで消える退行を検出する。
     expect(toSheetTemplate(entity)).toEqual({
       templateId: 'tpl_1',
       name: 'CoC',
@@ -317,6 +320,8 @@ describe('normalizeTemplateReferences and toSheetTemplate', () => {
       authorDiscordUserId: 'user_1',
       forkedFrom: { templateId: 'base', version: '1.0.0' },
       license: 'MIT',
+      layouts: [{ id: 'table_play', name: '卓用', base: { pattern: '01' } }],
+      defaultLayoutId: 'table_play',
       sections: [
         {
           id: 'parameter',
@@ -364,7 +369,9 @@ describe('v3Template validation and JSON helpers', () => {
     ],
     tables: [],
     settings: { rounding: 'floor' },
-    ...overrides
+    ...overrides,
+    layouts: overrides.layouts ?? [],
+    defaultLayoutId: overrides.defaultLayoutId ?? null
   })
 
   it('validateLocalTemplate は名前・section id・field id・重複・uid 必須を検証する', () => {
@@ -396,6 +403,29 @@ describe('v3Template validation and JSON helpers', () => {
 
   it('validateLocalTemplate は妥当な template では error を返さない', () => {
     expect(validateLocalTemplate(validTemplate())).toEqual([])
+  })
+
+  it('validateLocalTemplate は見せ方の名前の空・空白だけ・上限を 1 文字超えたものを、何番目の見せ方かとともに返す', () => {
+    // Test intent: layout-s8-decisions-2026-11-03.md の節「S8b-2 の指示書を下書きするときに Fable が決めたこと（2026-11-04）」の名前のローカルの検査（空、空白だけ、129 文字以上を、何番目の見せ方かとともに知らせる）を、上限の前後（128 と 129）で固定する。
+    const layout = (id: string, name: string) => ({ id, name, base: { pattern: '02' } })
+    expect(
+      validateLocalTemplate(
+        validTemplate({
+          layouts: [
+            layout('ok', '卓用'),
+            layout('empty', ''),
+            layout('blank', '   '),
+            layout('limit', 'a'.repeat(128)),
+            layout('over', 'a'.repeat(129))
+          ],
+          defaultLayoutId: 'ok'
+        })
+      )
+    ).toEqual([
+      '2 番目の見せ方の名前は必須で、128 文字までです',
+      '3 番目の見せ方の名前は必須で、128 文字までです',
+      '5 番目の見せ方の名前は必須で、128 文字までです'
+    ])
   })
 
   it('parseTags/stringifyTags は空白と空要素を除外して相互変換する', () => {

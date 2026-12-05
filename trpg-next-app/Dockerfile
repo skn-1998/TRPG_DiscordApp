@@ -20,6 +20,8 @@ COPY packages/api-contract/package.json ./packages/api-contract/package.json
 # tools/* も workspace importer（欠くと COPY . . 後に verifyDepsBeforeRun が
 # 「workspace structure has changed」で pnpm run を拒否する）
 COPY tools/static-analysis/package.json ./tools/static-analysis/package.json
+COPY tools/sheet-image-worker/package.json ./tools/sheet-image-worker/package.json
+COPY tools/pdf-worker/package.json ./tools/pdf-worker/package.json
 
 # 開発ステージ
 FROM base AS development
@@ -41,6 +43,7 @@ RUN echo '#!/bin/sh' > /start-next.sh && \
     echo 'pnpm --filter "trpg-next-app^..." build' >> /start-next.sh && \
     echo '' >> /start-next.sh && \
     echo 'echo "=== Next アプリケーション起動 ==="' >> /start-next.sh && \
+    echo 'pnpm --filter trpg-next-app run prepare:pdfjs' >> /start-next.sh && \
     echo 'exec pnpm --filter trpg-next-app exec next dev -p 3000 -H 0.0.0.0' >> /start-next.sh && \
     chmod +x /start-next.sh
 
@@ -72,6 +75,7 @@ RUN pnpm install --frozen-lockfile --prod --filter trpg-next-app...
 
 # ビルド済みアプリケーションをコピー
 COPY --from=build /usr/src/app/trpg-next-app/.next ./trpg-next-app/.next
+COPY --from=build /usr/src/app/trpg-next-app/public/pdfjs ./trpg-next-app/public/pdfjs
 COPY --from=build /usr/src/app/packages/sheet-engine/dist ./packages/sheet-engine/dist
 COPY --from=build /usr/src/app/packages/api-contract/dist ./packages/api-contract/dist
 

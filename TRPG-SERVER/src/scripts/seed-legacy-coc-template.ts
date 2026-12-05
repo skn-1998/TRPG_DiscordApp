@@ -83,6 +83,8 @@ export interface SeedResult {
  */
 export function buildLegacyCocSeedEntity(publishedAt: Date): CharacterSheetTemplateEntity {
   return {
+    layouts: [],
+    defaultLayoutId: null,
     templateId: LEGACY_COC_TEMPLATE.templateId,
     status: 'published',
     version: LEGACY_COC_TEMPLATE.version,

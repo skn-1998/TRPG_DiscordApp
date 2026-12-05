@@ -1,4 +1,11 @@
-import { normalizeTemplateLayout, SHEET_ID_PATTERN, SHEET_RESERVED_ID_VALUES } from '@trpg/sheet-engine'
+import {
+  MAX_LABEL_LENGTH,
+  nonBlankLabelSchema,
+  normalizeTemplateLayout,
+  prepareSheetLayouts,
+  SHEET_ID_PATTERN,
+  SHEET_RESERVED_ID_VALUES
+} from '@trpg/sheet-engine'
 import type { Template } from '../types/v2'
 import type {
   CharacterSheetTemplateEntity,
@@ -144,7 +151,11 @@ function normalizeFieldFormula(field: SheetField, normalizeFormula: (formula: st
   return field
 }
 
-export function toSheetTemplate(entity: CharacterSheetTemplateEntity): SheetTemplate {
+export function toSheetTemplate(
+  entity: CharacterSheetTemplateEntity
+): SheetTemplate & Pick<CharacterSheetTemplateEntity, 'layouts' | 'defaultLayoutId'> {
+  // Boundary: 表示・評価用の写し。レイアウトを描く読取のために 2 キーを通し、消える経路を作らない。
+  // engine の評価は最上位の未知キーを無視する。
   return normalizeTemplateReferences({
     templateId: entity.templateId,
     name: entity.name,
@@ -157,8 +168,59 @@ export function toSheetTemplate(entity: CharacterSheetTemplateEntity): SheetTemp
     forkedFrom: entity.forkedFrom,
     license: entity.license,
     sections: entity.sections,
+    layouts: entity.layouts,
+    defaultLayoutId: entity.defaultLayoutId,
     tables: entity.tables,
     settings: entity.settings
+  })
+}
+
+export function displayLabel(entry: { id: string; label: string }): string {
+  // Why: 空白だけの表示名は識別子で見せる。検証結果の表示と見せ方の隠す一覧で、同じ読み方にするため。
+  return typeof entry.label === 'string' ? entry.label.trim() || entry.id : entry.id
+}
+
+/**
+ * Why: server の保存（prepare-sheet-layouts.ts）と同じ engine の関数（prepareSheetLayouts = parse → 消えた参照の掃除 → 正規化）で画面の状態を整える。見せ方の鍵の順と差分の形が server の応答と同じになり、それだけを理由に応答の後の署名が変わって自動保存がもう 1 回走ることはない。順と、差分の規則（契約 C-41）と掃除の規則（契約 C-30）を front に写さない。
+ * Exception: parse は見せ方の配列全体に掛かる。1 つでも通らない見せ方（識別子を打つ途中で予約語を通ったまとまりの指定など）があるときは、どの見せ方も整えず、前の状態を渡しても掃除せずにそのまま返す。入力を止めないためで、送らない判断はローカルの検査が、保存しない判断は server がする。
+ * Boundary: 消えた参照が除かれるのは、前の状態を渡したときだけ（渡さないとき、engine の掃除は今の状態を前としても使うので、何も除かない）。まとまりや項目が消える書き換え（今はまとまりと項目を消す操作）は前の状態を渡し、見せ方の中だけを書き換える操作と、指定を先に移すまとまりの識別子の変更は、掃除するものが無いので渡さない。front の前の状態は直前の画面の状態で、まだ保存していないまとまりや項目の参照も消える。server の前の状態は保存済みの文書で意味が違い、front で保存済みの文書を前にすると、保存の前に足して隠してから消したまとまりの参照が残り、保存の検証が拒む。掃除の警告は使わない（消したのは画面の利用者の操作で、今のエディタは保存の応答の警告も受け取らない）。
+ * Boundary: U14 の幅の操作（まとまりの preset・列数、項目の span）は、この関数を通さない。正規化の結果は幅でも変わるので、width の調整を持つ見せ方では、その操作の後に、送った形と server が返す形が違いうる（今の画面は width の調整を作らない）。
+ */
+export function prepareLayoutsLikeServer(
+  template: CharacterSheetTemplateEntity,
+  layouts: CharacterSheetTemplateEntity['layouts'],
+  before?: CharacterSheetTemplateEntity
+): CharacterSheetTemplateEntity['layouts'] {
+  const prepared = prepareSheetLayouts(
+    before ? toSheetTemplate(before) : null,
+    toSheetTemplate(template),
+    layouts
+  )
+  return prepared.ok ? prepared.layouts : layouts
+}
+
+/**
+ * Why: まとまりは識別子で指す（契約 C-06・U-02）ので、識別子を変えたら見せ方の指定も新しい識別子へ移す。移さないと、保存済みのまとまりなら server の掃除が元の識別子の指定を消えた参照として除いて隠す設定が黙って外れ、保存の前に足したまとまりなら保存の検証が拒む。
+ * Invariant: template は改名する前の状態で渡す（新しい識別子をほかのまとまりが使っているかを、改名する前のまとまりで決める）。移すのは sections の鍵だけで、位置を保つ（ほかのまとまりが使っていない識別子だけを経て元の識別子に戻すと、見せ方も前と同じ形に戻る。鍵の順が変わると、中身が保存済みと同じでも署名が変わり、自動保存が 1 回走る）。項目は uid で指すので動かさない。新しい識別子をほかのまとまりが使っているときは、元の指定を捨てる（ほかのまとまりの指定を上書きしない）。
+ * Boundary: 整える関数（parse）の前に掛ける。識別子を打つ途中で予約語の constructor を通る間は parse に通らない見せ方になるが、その鍵ごと次の識別子へ運ぶため。鍵は Object.entries から組み直す（代入で組むと、識別子が __proto__ の間は指定が prototype の差し替えになって消える）。
+ */
+export function moveSectionLayoutRefs(
+  template: CharacterSheetTemplateEntity,
+  sectionId: string,
+  nextId: string
+): CharacterSheetTemplateEntity['layouts'] {
+  const taken = nextId !== sectionId && template.sections.some((section) => section.id === nextId)
+
+  return template.layouts.map((layout) => {
+    if (layout.sections === undefined || !Object.hasOwn(layout.sections, sectionId)) return layout
+
+    const sections = Object.fromEntries(
+      Object.entries(layout.sections).flatMap(([id, override]) => {
+        if (id !== sectionId) return [[id, override] as const]
+        return taken ? [] : [[nextId, override] as const]
+      })
+    )
+    return { ...layout, sections }
   })
 }
 
@@ -181,6 +243,13 @@ export function validateLocalTemplate(template: CharacterSheetTemplateEntity): s
       if (ids.has(field.id)) errors.push(`同一セクション内の field id が重複しています: ${section.id}.${field.id}`)
       ids.add(field.id)
       if (!field.uid) errors.push(`field ${field.id} must have uid`)
+    }
+  }
+
+  // Why: 見せ方の名前は、保存時に server が engine の検査（sheet-layout/validate.ts の sheet-layout-name-invalid）で同じ schema を使って拒むので、先に確かめ、入力の途中で名前を消したときの自動保存を 400 にしない。
+  for (const [index, layout] of template.layouts.entries()) {
+    if (!nonBlankLabelSchema.safeParse(layout.name).success) {
+      errors.push(`${index + 1} 番目の見せ方の名前は必須で、${MAX_LABEL_LENGTH} 文字までです`)
     }
   }
 

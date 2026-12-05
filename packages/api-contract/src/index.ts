@@ -1,4 +1,5 @@
 export type { Envelope, ErrorEnvelope, SuccessEnvelope } from './common/api-response'
+export type { PreparePdfLayoutRequest, PdfAssetResponse, PdfLayoutRevisionResponse } from './character-sheet-template/pdf-layout.wire'
 export type { LoginDataWire } from './auth/auth.wire'
 export type { DiscordGuildWire, DiscordGuildsPayloadWire, UserProfileWire } from './user/user.wire'
 export type {
@@ -20,6 +21,8 @@ export type {
 } from './character/character.wire'
 export { sheetMergeConflictSchema } from './character/character.wire'
 export type { CharacterSheetVisibility } from './character/character.zod'
+export type { DiscordSheetPublication } from './character/character.zod'
+export { discordSheetDraftSchema, cardImageDocumentSchema, type DiscordSheetDraft, type CardImageDocument } from './character/discord-sheet'
 export {
   attributeSectionSchema,
   attributeValueSchema,

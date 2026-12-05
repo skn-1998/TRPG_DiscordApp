@@ -47,6 +47,8 @@ export class EnvironmentValidator {
 
       // 各環境変数のパースと検証
       result.NODE_ENV = TYPE_CONVERTERS.nodeEnv(env.NODE_ENV)
+      result.SHEET_IMAGE_STORAGE_ROOT = env.SHEET_IMAGE_STORAGE_ROOT
+      result.PLAYWRIGHT_BROWSERS_PATH = env.PLAYWRIGHT_BROWSERS_PATH
       result.PORT = TYPE_CONVERTERS.number(env.PORT, DEFAULT_VALUES.PORT)
 
       // Discord設定

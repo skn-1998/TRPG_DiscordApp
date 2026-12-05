@@ -1,0 +1,12 @@
+{
+  "compilerOptions": {
+    "target": "ES2020",
+    "module": "ES2020",
+    "rootDir": "src/sheet-layout",
+    "outDir": "dist/browser",
+    "types": [],
+    "strict": true,
+    "skipLibCheck": true
+  },
+  "files": ["src/sheet-layout/presentation.ts"]
+}

@@ -1,4 +1,4 @@
-import type { EvaluationResult, SheetField } from '@trpg/sheet-engine'
+import { evaluateTemplate, type EvaluationResult, type SheetField, type SheetTemplate } from '@trpg/sheet-engine'
 
 /** computed の評価結果が無いことを field 単位で示す表示値。TFR は computed を読み取り専用で描くだけなので、値として渡す。 */
 const COMPUTED_ERROR_TEXT = 'Error'
@@ -42,4 +42,50 @@ export function buildFormValues({ evaluated, fields, values }: BuildFormValuesIn
     formValues[fieldUid] = value
   }
   return formValues
+}
+
+/**
+ * シートを描画する TFR に渡す値を、画面が持つ raw 値（編集画面では未保存の入力も含む）と
+ * テンプレート評価から組み立てる。template は TFR に渡すのと同じひな形全体（toSheetTemplate の結果）
+ * を渡す。まとまりだけのひな形では、まとまりを跨ぐ式の評価が壊れる（front AI.md「テンプレートの見せ方」）。
+ *
+ * evaluateTemplate は式 1 本の失敗で例外を投げる。シートを描く画面はテンプレートを直せる場所ではないので、
+ * 画面ごと落とさず null にし、computed だけを 'Error' 表示へ退化させる（プレビューと同じ扱い）。
+ */
+export function buildSheetDisplayValues({
+  template,
+  values
+}: {
+  template: SheetTemplate
+  values: Readonly<Record<string, unknown>>
+}): Record<string, unknown> {
+  let evaluated: EvaluationResult | null
+  try {
+    evaluated = evaluateTemplate(template, { values })
+  } catch {
+    evaluated = null
+  }
+  const fields = template.sections.flatMap((section) => section.fields)
+
+  // 「値を持たない」は values のキー不在で表される。buildFormValues の 1 段目は評価値を全 uid に
+  // 敷くので、不在キーを undefined として明示的に載せない限り、engine の評価値がその不在を埋めてしまう。
+  // 埋まると、未入力の number 欄が 0（engine の未入力 number の評価値）と表示され、保存していない値を
+  // 画面が主張する。
+  //
+  // 補填の対象を「呼び手の画面が raw 値を所有しない型か」で決めるのが要。画面が所有しないのは
+  // computed と roll の 2 つだけで、それ以外（scalar / track / relation / tag / list）は
+  // values のキーの在不在がそのまま「値の有無」を表す。
+  //
+  // Invariant: 評価値をここに残してよいのは computed と roll だけ。TFR は受け取った values を
+  // engine へ差し戻して注釈と制約を評価するため（TFR の evaluateAnnotationRuntime と
+  // evaluateConstraint）、それ以外の型に評価値を残すと engine 側の「own かつ非 nullish な raw entry が
+  // 無ければ indeterminate」という契約（constraint-evaluator の isRawNumberDependencyMissing）が崩れる。
+  // 具体的には未設定 track に評価値 0 が載り、その track を参照する上限 / block cap / pool total が
+  // 未確定（—）から 0 の断定へ転ぶ。表示だけの理由で対象を絞ると、この壊れ方を素通しする。
+  const editorOwned: Record<string, unknown> = { ...values }
+  for (const field of fields) {
+    if (field.type === 'computed' || field.type === 'roll') continue
+    if (!(field.uid in editorOwned)) editorOwned[field.uid] = undefined
+  }
+  return buildFormValues({ evaluated, fields, values: editorOwned })
 }

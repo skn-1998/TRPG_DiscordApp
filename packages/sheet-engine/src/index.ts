@@ -8,12 +8,21 @@ export {
   LIST_ROW_LIMIT,
   evaluateExpression,
   evaluateTemplate,
+  resolveNumberValue,
 } from './evaluator';
 export * from './layout-normalizer';
 export * from './layout-resolver';
+export * from './sheet-layout/schema';
+export * from './sheet-layout/types';
+export * from './sheet-layout/render-plan';
+export * from './sheet-layout/patterns';
+export * from './sheet-layout/validate';
+export * from './sheet-layout/prepare';
+export * from './sheet-layout/normalize';
 export * from './notation';
 export * from './parser';
 export * from './parts-value';
+export * from './pdf-layout';
 export * from './publish';
 export * from './roll-on-create';
 export {
@@ -25,3 +34,4 @@ export {
 } from './standalone-roll';
 export * from './types';
 export * from './value-input';
+export * from './sheet-layout/presentation';

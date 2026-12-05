@@ -35,7 +35,7 @@ const DEFAULT_TABLE_ROW_LIMIT = 512;
 // publish 境界で診断増幅（実測 100KB〜1.2MB 応答）を発生源で止める上限。裸の z.string() に戻さないこと。
 // 根拠: エディタ生成 uid は最大45文字（section.id 最大32 + '_' + random 12）・canonical path 写し規約は最大131文字（4セグメント: section.list.relation.attr）・応答封筒予算 4,096 bytes
 const MAX_UID_LENGTH = 128;
-const MAX_LABEL_LENGTH = 128;
+export const MAX_LABEL_LENGTH = 128;
 const MAX_ID_LENGTH = 32;
 const MAX_CANONICAL_FIELD_PATH_LENGTH = MAX_ID_LENGTH * 4 + 3;
 // 各発行元で切り詰めた echo の合成や将来の発行漏れを出口で封止する backstop。入力断片の上限とは分けて維持する。
@@ -57,6 +57,7 @@ const RESERVED_IDS = new Set([
   'parts',
   // `constructor` は prototype 汚染面を publish 境界で封止するため予約する。
   'constructor',
+  'prototype',
   ...RESERVED_PARTS_KEY_IDS,
   ...KNOWN_FUNCTIONS,
 ]);
@@ -74,7 +75,7 @@ const uidSchema = z.string()
     error: (issue) => `uid is reserved: ${String(issue.input)}`,
   });
 const labelSchema = z.string().max(MAX_LABEL_LENGTH, `label must be ${MAX_LABEL_LENGTH} characters or fewer`);
-const nonBlankLabelSchema = labelSchema.refine((label) => label.trim().length > 0, {
+export const nonBlankLabelSchema = labelSchema.refine((label) => label.trim().length > 0, {
   message: 'label must not be empty',
 });
 

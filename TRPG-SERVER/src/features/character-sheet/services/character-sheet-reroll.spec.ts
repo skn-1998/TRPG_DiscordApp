@@ -30,6 +30,8 @@ describe('CharacterSheetOperationService 作成時ロールの振り直し', () 
   const ROLLED_DETAILS = '(3D6*5) ＞ 11[2,4,5]*5 ＞ 55'
 
   const template: CharacterSheetTemplateEntity = {
+    layouts: [],
+    defaultLayoutId: null,
     templateId: 'template-1',
     status: 'published',
     version: '1.0.0',
