@@ -1,0 +1,50 @@
+{
+  "scenario": "pdf",
+  "elapsedMs": 3545,
+  "containerPeakBytes": 507334656,
+  "pages": [
+    {
+      "file": "pdf-1.png",
+      "width": 1200,
+      "height": 1577,
+      "bytes": 26808,
+      "sha256": "d558a49e0a1029e235b41d62ee9399da34f44f3e2342319f7693781adaa1e977"
+    },
+    {
+      "file": "pdf-2.png",
+      "width": 1200,
+      "height": 296,
+      "bytes": 10424,
+      "sha256": "7b159da018c929d8396fd24d09b33c11dd1730b6e0a845a41f0ba46d889ee3bf"
+    },
+    {
+      "file": "pdf-3.png",
+      "width": 1200,
+      "height": 1032,
+      "bytes": 25177,
+      "sha256": "d963e0c27c84a44459494593aeb2abb8057fc2574d83ab1a25dc6962dba64cb3"
+    },
+    {
+      "file": "pdf-4.png",
+      "width": 1200,
+      "height": 1577,
+      "bytes": 20256,
+      "sha256": "2d54b6a26189b4242eeb416c99a1b75200f81978af42a8bfa59ac70bf8372f83"
+    },
+    {
+      "file": "pdf-5.png",
+      "width": 1200,
+      "height": 296,
+      "bytes": 17204,
+      "sha256": "71646cd061a4e0bb6f0c3298401b313ddf288bf852757e1232c1b02c0b7800ad"
+    },
+    {
+      "file": "pdf-6.png",
+      "width": 1200,
+      "height": 1032,
+      "bytes": 29600,
+      "sha256": "93fe8b7d56032c493eeff0afc9d04a3ede213cdb3ea1c429b2d08ed2575169cf"
+    }
+  ],
+  "diagnostics": []
+}

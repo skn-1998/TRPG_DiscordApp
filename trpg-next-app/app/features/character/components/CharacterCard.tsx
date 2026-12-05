@@ -2,7 +2,6 @@
 
 import {
   ActionIcon,
-  Alert,
   Badge,
   Button,
   Card,
@@ -15,7 +14,7 @@ import {
   Title,
   Tooltip
 } from '@mantine/core'
-import { IconAlertTriangle, IconBrandDiscord, IconPencil } from '@tabler/icons-react'
+import { IconBrandDiscord, IconEye, IconPencil } from '@tabler/icons-react'
 import type { CharacterSummaryWire } from '@trpg/api-contract'
 import Link from 'next/link'
 import { useState, useTransition } from 'react'
@@ -125,23 +124,29 @@ export function CharacterCard({ character, onClick }: CharacterCardProps) {
           System Name: {getGameSystemNameById(character.gameSystemId)}
         </Text>
 
-        {character.hub?.status === 'error' && (
-          <Alert color="red" icon={<IconAlertTriangle size={16} />} title="Discord hub の更新に失敗しています">
-            Discord 権限または接続状態を確認してください。
-          </Alert>
-        )}
-
         <Group justify="space-between" mt="auto">
-          <Button
-            component={Link}
-            href={`/user/character/${character.characterId}/sheet`}
-            size="xs"
-            variant="outline"
-            leftSection={<IconPencil size={14} />}
-            onClick={(event) => event.stopPropagation()}
-          >
-            シート編集
-          </Button>
+          <Group gap="xs">
+            <Button
+              component={Link}
+              href={`/user/character/${character.characterId}/view`}
+              size="xs"
+              variant="outline"
+              leftSection={<IconEye size={14} />}
+              onClick={(event) => event.stopPropagation()}
+            >
+              シートを見る
+            </Button>
+            <Button
+              component={Link}
+              href={`/user/character/${character.characterId}/sheet`}
+              size="xs"
+              variant="outline"
+              leftSection={<IconPencil size={14} />}
+              onClick={(event) => event.stopPropagation()}
+            >
+              シート編集
+            </Button>
+          </Group>
           <ActionIcon
             aria-label="Discord サーバーに追加"
             variant="light"

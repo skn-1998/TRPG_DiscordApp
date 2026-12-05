@@ -1,0 +1,50 @@
+{
+  "scenario": "six-pages",
+  "elapsedMs": 1246,
+  "containerPeakBytes": 236343296,
+  "pages": [
+    {
+      "file": "six-pages-1.png",
+      "width": 1200,
+      "height": 1570,
+      "bytes": 92094,
+      "sha256": "4f1a0ca4319ff6df7e32a35733c6ed197f89b0784af9aaa1671c9f39b39298a5"
+    },
+    {
+      "file": "six-pages-2.png",
+      "width": 1200,
+      "height": 1571,
+      "bytes": 94086,
+      "sha256": "35b978b0f66d4f7929abd42442c4819753ef71fe60d31fbb70fc2d044e16a7b1"
+    },
+    {
+      "file": "six-pages-3.png",
+      "width": 1200,
+      "height": 1571,
+      "bytes": 95097,
+      "sha256": "296e283298877410203450cc9b8a8ba5c3b575fb5090fde09df6ae32266c3184"
+    },
+    {
+      "file": "six-pages-4.png",
+      "width": 1200,
+      "height": 1571,
+      "bytes": 95887,
+      "sha256": "d774e86dacb1dc54384a15d536e850fa4cf7fbec5ea4738c181d7739e816d82c"
+    },
+    {
+      "file": "six-pages-5.png",
+      "width": 1200,
+      "height": 1571,
+      "bytes": 95543,
+      "sha256": "1cee392507677c0814578f67ce95ce0af8edd0d1ac23740e79b84832d7a92fc0"
+    },
+    {
+      "file": "six-pages-6.png",
+      "width": 1200,
+      "height": 583,
+      "bytes": 35613,
+      "sha256": "1b98e0d98643ba6f84e229022091ec916c82efb635f63bf8649f633f4cd5ed95"
+    }
+  ],
+  "diagnostics": []
+}

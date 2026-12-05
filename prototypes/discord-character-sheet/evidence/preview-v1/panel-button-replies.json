@@ -1,0 +1,72 @@
+[
+  {
+    "actor": "owner",
+    "button": "表示設定",
+    "visibility": "ephemeral",
+    "reply": {
+      "content": "所有者画面で表示設定を開けます。",
+      "components": [
+        {
+          "type": 1,
+          "components": [
+            {
+              "type": 2,
+              "style": 5,
+              "label": "Discord表示設定を開く",
+              "url": "https://example.invalid/user/character/78d47de3-c452-43c4-91f2-6e888f779527/discord-sheet"
+            }
+          ]
+        }
+      ],
+      "allowedMentions": {
+        "parse": []
+      }
+    }
+  },
+  {
+    "actor": "owner",
+    "button": "画像を更新",
+    "visibility": "ephemeral",
+    "reply": {
+      "content": "所有者画面でプレビューを作成し、画像を確認してください。",
+      "components": [
+        {
+          "type": 1,
+          "components": [
+            {
+              "type": 2,
+              "style": 5,
+              "label": "Discord表示設定を開く",
+              "url": "https://example.invalid/user/character/78d47de3-c452-43c4-91f2-6e888f779527/discord-sheet"
+            }
+          ]
+        }
+      ],
+      "allowedMentions": {
+        "parse": []
+      }
+    }
+  },
+  {
+    "actor": "guest",
+    "button": "表示設定",
+    "visibility": "ephemeral",
+    "reply": {
+      "content": "この設定を開けるのはキャラクターの所有者です。",
+      "allowedMentions": {
+        "parse": []
+      }
+    }
+  },
+  {
+    "actor": "guest",
+    "button": "画像を更新",
+    "visibility": "ephemeral",
+    "reply": {
+      "content": "この設定を開けるのはキャラクターの所有者です。",
+      "allowedMentions": {
+        "parse": []
+      }
+    }
+  }
+]

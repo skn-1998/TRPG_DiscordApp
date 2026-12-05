@@ -1,0 +1,108 @@
+[
+  {
+    "parallel": 4,
+    "waves": 2,
+    "steadyOwnerGetIntervalMs": 125,
+    "ownerGetCount": 286,
+    "ownerGetP95Ms": 168,
+    "ownerGetMaxMs": 816,
+    "baselineMiB": 302.4,
+    "peakMiB": 654.7,
+    "limitMiB": 768,
+    "failCount": 0,
+    "results": [
+      [
+        {
+          "readyMs": 12650,
+          "fetchedMs": 13716
+        },
+        {
+          "readyMs": 7782,
+          "fetchedMs": 8066
+        },
+        {
+          "readyMs": 17729,
+          "fetchedMs": 18017
+        },
+        {
+          "readyMs": 20902,
+          "fetchedMs": 20970
+        }
+      ],
+      [
+        {
+          "readyMs": 6927,
+          "fetchedMs": 7144
+        },
+        {
+          "readyMs": 12206,
+          "fetchedMs": 12365
+        },
+        {
+          "readyMs": 17277,
+          "fetchedMs": 17363
+        },
+        {
+          "readyMs": 22331,
+          "fetchedMs": 22474
+        }
+      ]
+    ],
+    "oomKilled": false,
+    "containerStatus": "running",
+    "imageId": "sha256:0b9fc6582ada2b86e76802af724066354cebba1d3e7e31f40b1dfb74ed1f8518"
+  },
+  {
+    "parallel": 4,
+    "waves": 2,
+    "steadyOwnerGetIntervalMs": 125,
+    "ownerGetCount": 272,
+    "ownerGetP95Ms": 273,
+    "ownerGetMaxMs": 1219,
+    "baselineMiB": 298.1,
+    "peakMiB": 669.3,
+    "limitMiB": 768,
+    "failCount": 0,
+    "results": [
+      [
+        {
+          "readyMs": 9196,
+          "fetchedMs": 9321
+        },
+        {
+          "readyMs": 15412,
+          "fetchedMs": 15603
+        },
+        {
+          "readyMs": 19555,
+          "fetchedMs": 19693
+        },
+        {
+          "readyMs": 23197,
+          "fetchedMs": 23245
+        }
+      ],
+      [
+        {
+          "readyMs": 15705,
+          "fetchedMs": 15880
+        },
+        {
+          "readyMs": 11485,
+          "fetchedMs": 11988
+        },
+        {
+          "readyMs": 6736,
+          "fetchedMs": 7024
+        },
+        {
+          "readyMs": 19327,
+          "fetchedMs": 19386
+        }
+      ]
+    ],
+    "oomKilled": false,
+    "containerStatus": "running",
+    "imageId": "sha256:0b9fc6582ada2b86e76802af724066354cebba1d3e7e31f40b1dfb74ed1f8518"
+  }
+]

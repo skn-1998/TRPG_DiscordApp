@@ -81,6 +81,7 @@ export default async function CharacterSheetPage({ params }: CharacterSheetPageP
         </Container>
       )}
       <Container size="sm" pt="xl" w="100%">
+        <Link href={'/user/character/' + encodeURIComponent(character.characterId) + '/discord-sheet'}>Discord表示</Link>
         <SheetVisibilityToggle
           characterId={character.characterId}
           initialVisibility={character.sheet.visibility}

@@ -56,6 +56,21 @@ describe('CharacterCard', () => {
     expect(await screen.findByText(visibilityNotice, { exact: true })).toBeTruthy()
   })
 
+  // Test intent: layout-phase-b-decisions-2026-11-01.md の節「S7d-2 の指示書を下書きするときに Fable が決めたこと」の「一覧のカード」に対し、一覧から表示専用画面へ進む導線を固定する。
+  it('シートを見るリンクがキャラクターの表示専用画面を指す', () => {
+    renderCard(createCharacter('private'))
+
+    expect(screen.getByRole('link', { name: 'シートを見る' }).getAttribute('href')).toBe(
+      '/user/character/character-1/view'
+    )
+  })
+
+  it('旧ハブのエラーが残っていても所有者に旧投稿の修復を求めない', () => {
+    renderCard(createCharacter('private', { status: 'error' }))
+    expect(screen.queryByText('Discord hub の更新に失敗しています')).toBeNull()
+    expect(screen.getByRole('link', { name: 'シートを見る' })).toBeTruthy()
+  })
+
   it('hub がなくてもシート編集導線と Discord ActionIcon の両方を表示する', () => {
     renderCard(createCharacter('private'))
 
