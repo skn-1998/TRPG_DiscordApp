@@ -240,6 +240,7 @@ export interface CharacterEditErrorOccurredEvent {
 // ============================================================================
 
 export type EventMap = {
+  'character.sheet.template.changed': { templateId: string }
   // Character Events
   'character.creation.requested': CharacterCreationRequestedEvent
   'character.creation.completed': CharacterCreationCompletedEvent

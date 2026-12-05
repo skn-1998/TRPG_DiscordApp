@@ -63,6 +63,8 @@ describe('non-finite formula save reproduction', () => {
   ]
 
   const template: CharacterSheetTemplateEntity = {
+    layouts: [],
+    defaultLayoutId: null,
     templateId: 'division-by-zero-template',
     status: 'published',
     version: '1.0.0',
