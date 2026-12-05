@@ -1,5 +1,6 @@
 import { Type } from 'class-transformer'
 import { IsArray, IsIn, IsInt, IsNotEmpty, IsObject, IsOptional, IsString, ValidateNested } from 'class-validator'
+import type { SheetLayout } from '@trpg/sheet-engine'
 
 export class SheetTemplateForkedFromDto {
   @IsString()
@@ -49,6 +50,14 @@ export class CreateCharacterSheetTemplateDto {
   @IsOptional()
   @IsArray()
   readonly sections?: Record<string, unknown>[]
+
+  @IsOptional()
+  @IsArray()
+  readonly layouts?: SheetLayout[]
+
+  @IsOptional()
+  @IsString()
+  readonly defaultLayoutId?: string | null
 
   @IsOptional()
   @IsArray()

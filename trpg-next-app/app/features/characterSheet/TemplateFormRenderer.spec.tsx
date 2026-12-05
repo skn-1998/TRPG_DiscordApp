@@ -15,6 +15,7 @@ import {
   SHEET_SECTION_GRID_COLUMNS,
   allowsParts,
   evaluateAnnotationRuntime,
+  evaluateTemplate,
   type SheetField,
   type SheetTemplate,
   validatePublishTemplate
@@ -2579,5 +2580,1078 @@ describe('TemplateFormRenderer', () => {
 
     expect(document.querySelectorAll('[data-list-row-id]')).toHaveLength(0)
     expect(document.querySelector('[data-list-empty="uid_list"]')?.textContent).toBe('行がありません')
+  })
+})
+
+describe('TemplateFormRenderer の表示専用（view）', () => {
+  const viewTemplate: SheetTemplate = {
+    templateId: 'view-template',
+    name: '表示専用テンプレート',
+    version: '1.0.0',
+    schemaVersion: 3,
+    tags: [],
+    visibility: 'private',
+    authorDiscordUserId: 'discord-user-view',
+    sections: [
+      {
+        id: 'parameter',
+        label: '能力値',
+        layout: { preset: 'stack' },
+        fields: [
+          { id: 'edu', uid: 'view_edu', label: '教育', type: 'scalar', valueType: 'number' },
+          { id: 'name', uid: 'view_name', label: '名前', type: 'scalar', valueType: 'text' },
+          { id: 'veteran', uid: 'view_veteran', label: '経験者', type: 'scalar', valueType: 'boolean' },
+          {
+            id: 'role',
+            uid: 'view_role',
+            label: '職業',
+            type: 'scalar',
+            valueType: 'select',
+            options: [{ label: '探偵', value: 'detective' }, { label: '記者', value: 'reporter' }]
+          },
+          {
+            id: 'hp',
+            uid: 'view_hp',
+            label: '耐久力',
+            type: 'track',
+            max: 12,
+            style: 'gauge',
+            rollOnCreate: { notation: '1d6+6' }
+          }
+        ]
+      },
+      {
+        id: 'skill',
+        label: '技能',
+        layout: { preset: 'grid', columns: 2 },
+        blocks: [{ id: 'skill-values', label: '技能値', cap: 25 }],
+        pools: [{ id: 'career', label: '職業ポイント', total: { formula: '{parameter.edu} * 4' }, partsKey: 'career' }],
+        fields: [
+          {
+            id: 'points',
+            uid: 'view_skill_points',
+            label: '技能ポイント',
+            type: 'computed',
+            resultType: 'number',
+            formula: '{parameter.edu} * 4'
+          },
+          {
+            id: 'skill-total',
+            uid: 'view_skill_total',
+            label: '目星',
+            type: 'scalar',
+            valueType: 'number',
+            blockId: 'skill-values',
+            partsKeys: [{ id: 'career', label: '職業' }, { id: 'hobby', label: '興味' }]
+          },
+          {
+            id: 'custom-skills',
+            uid: 'view_custom_skills',
+            label: 'カスタム技能',
+            type: 'list',
+            itemFields: [
+              { id: 'name', uid: 'view_row_name', label: '技能名', type: 'scalar', valueType: 'text' },
+              { id: 'score', uid: 'view_row_score', label: '技能値', type: 'scalar', valueType: 'number' }
+            ]
+          }
+        ]
+      },
+      {
+        id: 'table',
+        label: '内訳表',
+        layout: { preset: 'table' },
+        fields: [
+          {
+            id: 'table-a',
+            uid: 'view_table_a',
+            label: '回避',
+            type: 'scalar',
+            valueType: 'number',
+            partsKeys: [{ id: 'career', label: '職業' }, { id: 'hobby', label: '興味' }]
+          },
+          {
+            id: 'table-b',
+            uid: 'view_table_b',
+            label: '聞き耳',
+            type: 'scalar',
+            valueType: 'number',
+            partsKeys: [{ id: 'hobby', label: '興味' }]
+          }
+        ]
+      }
+    ],
+    tables: [],
+    settings: { rounding: 'floor' }
+  }
+  const viewRawValues: Record<string, unknown> = {
+    view_edu: 12,
+    view_name: '綾瀬',
+    view_veteran: true,
+    view_role: 'detective',
+    view_hp: 7,
+    view_skill_total: { parts: { career: 20, hobby: 10 } },
+    view_custom_skills: [
+      { rowId: 'view-row-1', view_row_name: '図書館', view_row_score: 55 },
+      { rowId: 'view-row-2', view_row_name: '目星', view_row_score: 70 }
+    ],
+    view_table_a: { parts: { career: 4, hobby: 2 } },
+    view_table_b: { parts: { hobby: 3 } }
+  }
+  const viewEvaluated = evaluateTemplate(viewTemplate, { values: viewRawValues })
+  const viewValues: Record<string, unknown> = {
+    ...Object.fromEntries(Object.entries(viewEvaluated.values).map(([uid, runtime]) => [uid, runtime.value])),
+    ...viewRawValues
+  }
+
+  // Test intent: front AI.md の D-R2（TFR が描画の正本・第三の描画実装を作らない）に対し、view を渡さない既存経路の DOM が
+  // S7b-1 の前後で同じであることを固定する（実行時に作られる id は伏せる。VW-4）。
+  it('VW-4: view 未指定の root DOM を変更しない', () => {
+    const { container } = render(
+      <MantineProvider>
+        <TemplateFormRenderer
+          template={viewTemplate}
+          values={viewValues}
+          onChange={jest.fn()}
+          onPartsChange={jest.fn()}
+          creationRollReroll={{ onRequest: jest.fn() }}
+        />
+      </MantineProvider>
+    )
+
+    const root = container.querySelector(':scope > .mantine-Stack-root')
+    expect(root).not.toBeNull()
+    const normalizedOuterHtml = root?.outerHTML
+      .replace(/_r_[a-z0-9]+_/g, '_r_X_')
+      .replace(/ (id|for|aria-labelledby|aria-describedby|aria-controls)="mantine-[a-z0-9 -]+"/g, ' $1="mantine-X"')
+      .replace(/></g, '>\n<')
+    expect(normalizedOuterHtml).toContain('mantine-Stack-root')
+
+    expect(normalizedOuterHtml).toMatchInlineSnapshot(`
+"<div style="--stack-gap: var(--mantine-spacing-lg); --stack-align: stretch; --stack-justify: flex-start;" class="m_6d731127 mantine-Stack-root">
+<section style="--stack-gap: var(--mantine-spacing-sm); --stack-align: stretch; --stack-justify: flex-start;" class="m_6d731127 mantine-Stack-root">
+<h2 style="--title-fw: var(--mantine-h2-font-weight); --title-lh: var(--mantine-h2-line-height); --title-fz: var(--mantine-h2-font-size);" class="m_8a5d1357 mantine-Title-root" data-order="2">能力値</h2>
+<div class="fieldContainer" data-layout-mode="stack">
+<div data-field-uid="view_edu">
+<div class="m_e2f5cd4e m_46b77525 mantine-InputWrapper-root mantine-NumberInput-root" data-size="sm">
+<label style="--input-label-size: var(--mantine-font-size-sm);" class="m_8fdc1311 mantine-InputWrapper-label mantine-NumberInput-label" data-size="sm" for="mantine-X" id="mantine-X">教育</label>
+<div style="--input-height: var(--input-height-sm); --input-fz: var(--mantine-font-size-sm); --input-right-section-width: var(--ni-right-section-width-sm);" class="m_6c018570 mantine-Input-wrapper mantine-NumberInput-wrapper" data-variant="default" data-size="sm" data-with-right-section="true">
+<input inputmode="decimal" class="m_8fb7ebe7 mantine-Input-input mantine-NumberInput-input" data-variant="default" id="mantine-X" type="text" value="12">
+<div data-position="right" class="m_82577fc2 mantine-Input-section mantine-NumberInput-section">
+<div class="m_95e17d22 mantine-NumberInput-controls" style="--ni-chevron-size: var(--ni-chevron-size-sm);">
+<button class="mantine-focus-auto m_80b4b171 mantine-NumberInput-control m_87cf2631 mantine-UnstyledButton-root" data-direction="up" type="button" tabindex="-1" aria-hidden="true">
+<svg style="transform: rotate(180deg);" viewBox="0 0 15 15" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M3.13523 6.15803C3.3241 5.95657 3.64052 5.94637 3.84197 6.13523L7.5 9.56464L11.158 6.13523C11.3595 5.94637 11.6759 5.95657 11.8648 6.15803C12.0536 6.35949 12.0434 6.67591 11.842 6.86477L7.84197 10.6148C7.64964 10.7951 7.35036 10.7951 7.15803 10.6148L3.15803 6.86477C2.95657 6.67591 2.94637 6.35949 3.13523 6.15803Z" fill="currentColor" fill-rule="evenodd" clip-rule="evenodd">
+</path>
+</svg>
+</button>
+<button class="mantine-focus-auto m_80b4b171 mantine-NumberInput-control m_87cf2631 mantine-UnstyledButton-root" data-direction="down" type="button" tabindex="-1" aria-hidden="true">
+<svg viewBox="0 0 15 15" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M3.13523 6.15803C3.3241 5.95657 3.64052 5.94637 3.84197 6.13523L7.5 9.56464L11.158 6.13523C11.3595 5.94637 11.6759 5.95657 11.8648 6.15803C12.0536 6.35949 12.0434 6.67591 11.842 6.86477L7.84197 10.6148C7.64964 10.7951 7.35036 10.7951 7.15803 10.6148L3.15803 6.86477C2.95657 6.67591 2.94637 6.35949 3.13523 6.15803Z" fill="currentColor" fill-rule="evenodd" clip-rule="evenodd">
+</path>
+</svg>
+</button>
+</div>
+</div>
+</div>
+</div>
+</div>
+<div data-field-uid="view_name">
+<div class="m_46b77525 mantine-InputWrapper-root mantine-TextInput-root" data-size="sm">
+<label style="--input-label-size: var(--mantine-font-size-sm);" class="m_8fdc1311 mantine-InputWrapper-label mantine-TextInput-label" data-size="sm" for="mantine-X" id="mantine-X">名前</label>
+<div style="--input-height: var(--input-height-sm); --input-fz: var(--mantine-font-size-sm);" class="m_6c018570 mantine-Input-wrapper mantine-TextInput-wrapper" data-variant="default" data-size="sm">
+<input class="m_8fb7ebe7 mantine-Input-input mantine-TextInput-input" data-variant="default" id="mantine-X" value="綾瀬">
+</div>
+</div>
+</div>
+<div data-field-uid="view_veteran">
+<div style="--checkbox-radius: var(--mantine-radius-sm); --checkbox-color: var(--mantine-color-blue-filled);" class="m_bf2d988c mantine-Checkbox-root m_5f75b09e mantine-Checkbox-root" data-variant="filled" data-label-position="right" data-checked="true">
+<div class="m_5f6e695e mantine-Checkbox-body">
+<div class="m_26062bec mantine-Checkbox-inner" data-label-position="right">
+<input class="mantine-focus-auto m_26063560 mantine-Checkbox-input" data-with-error-styles="true" id="mantine-X" type="checkbox" checked="">
+<svg viewBox="0 0 10 7" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" class="m_bf295423 mantine-Checkbox-icon">
+<path d="M4 4.586L1.707 2.293A1 1 0 1 0 .293 3.707l3 3a.997.997 0 0 0 1.414 0l5-5A1 1 0 1 0 8.293.293L4 4.586z" fill="currentColor" fill-rule="evenodd" clip-rule="evenodd">
+</path>
+</svg>
+</div>
+<div class="m_d3ea56bb mantine-Checkbox-labelWrapper">
+<label class="m_8ee546b8 mantine-Checkbox-label" for="mantine-X">経験者</label>
+</div>
+</div>
+</div>
+</div>
+<div data-field-uid="view_role">
+<div class="m_46b77525 mantine-InputWrapper-root mantine-Select-root" data-size="sm">
+<label style="--input-label-size: var(--mantine-font-size-sm);" class="m_8fdc1311 mantine-InputWrapper-label mantine-Select-label" data-size="sm" for="mantine-X" id="mantine-X">職業</label>
+<div style="--input-height: var(--input-height-sm); --input-fz: var(--mantine-font-size-sm); --input-right-section-pointer-events: none;" class="m_6c018570 mantine-Input-wrapper mantine-Select-wrapper" data-variant="default" data-size="sm" data-pointer="true" data-with-right-section="true">
+<input class="m_8fb7ebe7 mantine-Input-input mantine-Select-input" data-variant="default" readonly="" role="combobox" aria-haspopup="listbox" aria-expanded="false" autocomplete="off" id="mantine-X" value="探偵">
+<div data-position="right" class="m_82577fc2 mantine-Input-section mantine-Select-section">
+<svg style="--combobox-chevron-size: var(--combobox-chevron-size-sm);" class="m_2943220b mantine-ComboboxChevron-chevron" data-size="sm" data-combobox-chevron="true" viewBox="0 0 15 15" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M4.93179 5.43179C4.75605 5.60753 4.75605 5.89245 4.93179 6.06819C5.10753 6.24392 5.39245 6.24392 5.56819 6.06819L7.49999 4.13638L9.43179 6.06819C9.60753 6.24392 9.89245 6.24392 10.0682 6.06819C10.2439 5.89245 10.2439 5.60753 10.0682 5.43179L7.81819 3.18179C7.73379 3.0974 7.61933 3.04999 7.49999 3.04999C7.38064 3.04999 7.26618 3.0974 7.18179 3.18179L4.93179 5.43179ZM10.0682 9.56819C10.2439 9.39245 10.2439 9.10753 10.0682 8.93179C9.89245 8.75606 9.60753 8.75606 9.43179 8.93179L7.49999 10.8636L5.56819 8.93179C5.39245 8.75606 5.10753 8.75606 4.93179 8.93179C4.75605 9.10753 4.75605 9.39245 4.93179 9.56819L7.18179 11.8182C7.35753 11.9939 7.64245 11.9939 7.81819 11.8182L10.0682 9.56819Z" fill="currentColor" fill-rule="evenodd" clip-rule="evenodd">
+</path>
+</svg>
+</div>
+</div>
+</div>
+<input type="hidden" value="detective">
+</div>
+<div data-field-uid="view_hp">
+<div style="--stack-gap: calc(0.25rem * var(--mantine-scale)); --stack-align: stretch; --stack-justify: flex-start;" class="m_6d731127 mantine-Stack-root">
+<div style="width: 100%;" class="m_1b7284a3 mantine-Paper-root" data-with-border="true" data-track-field="view_hp" data-track-max-status="ok">
+<div style="--stack-gap: calc(0.25rem * var(--mantine-scale)); --stack-align: stretch; --stack-justify: flex-start;" class="m_6d731127 mantine-Stack-root">
+<p style="font-weight: 600;" class="mantine-focus-auto m_b6d8b162 mantine-Text-root">耐久力</p>
+<div class="m_db6d6462 mantine-Progress-root">
+<div style="--progress-section-size: 58.333333333333336%; --progress-section-color: var(--mantine-color-blue-filled);" class="m_2242eb65 mantine-Progress-section" aria-label="耐久力 のゲージ" role="progressbar" aria-valuemax="100" aria-valuemin="0" aria-valuenow="58.333333333333336" aria-valuetext="58.333333333333336%">
+</div>
+</div>
+<p style="--text-fz: var(--mantine-font-size-sm); --text-lh: var(--mantine-line-height-sm);" class="mantine-focus-auto m_b6d8b162 mantine-Text-root" data-size="sm" data-track-display-value="view_hp">7 / 12</p>
+</div>
+</div>
+<div style="--group-gap: var(--mantine-spacing-xs); --group-align: center; --group-justify: flex-start; --group-wrap: wrap;" class="m_4081bf90 mantine-Group-root" data-creation-roll-reroll="view_hp">
+<button style="--button-height: var(--button-height-xs); --button-padding-x: var(--button-padding-x-xs); --button-fz: var(--mantine-font-size-xs); --button-bg: var(--mantine-color-blue-light); --button-hover: var(--mantine-color-blue-light-hover); --button-color: var(--mantine-color-blue-light-color); --button-bd: calc(0.0625rem * var(--mantine-scale)) solid transparent;" class="mantine-focus-auto mantine-active m_77c9d27d mantine-Button-root m_87cf2631 mantine-UnstyledButton-root" data-variant="light" data-size="xs" type="button" aria-label="耐久力: 作成時ロールを振り直す">
+<span class="m_80f1301b mantine-Button-inner">
+<span class="m_811560b9 mantine-Button-label">振り直す</span>
+</span>
+</button>
+<p style="--text-fz: var(--mantine-font-size-xs); --text-lh: var(--mantine-line-height-xs);" class="mantine-focus-auto m_b6d8b162 mantine-Text-root" data-size="xs" data-creation-roll-notation="view_hp">1d6+6</p>
+</div>
+</div>
+</div>
+</div>
+</section>
+<section style="--stack-gap: var(--mantine-spacing-sm); --stack-align: stretch; --stack-justify: flex-start;" class="m_6d731127 mantine-Stack-root">
+<h2 style="--title-fw: var(--mantine-h2-font-weight); --title-lh: var(--mantine-h2-line-height); --title-fz: var(--mantine-h2-font-size);" class="m_8a5d1357 mantine-Title-root" data-order="2">技能</h2>
+<div style="--stack-gap: var(--mantine-spacing-sm); --stack-align: stretch; --stack-justify: flex-start;" class="m_6d731127 mantine-Stack-root">
+<div style="--stack-gap: calc(0.25rem * var(--mantine-scale)); --stack-align: stretch; --stack-justify: flex-start;" class="m_6d731127 mantine-Stack-root" data-pool-id="career" data-pool-status="ok">
+<p style="font-weight: 600;" class="mantine-focus-auto m_b6d8b162 mantine-Text-root">職業ポイント</p>
+<div class="m_db6d6462 mantine-Progress-root">
+<div style="--progress-section-size: 41.66666666666667%; --progress-section-color: var(--mantine-color-blue-filled);" class="m_2242eb65 mantine-Progress-section" aria-label="職業ポイント の予算使用率" role="progressbar" aria-valuemax="100" aria-valuemin="0" aria-valuenow="41.66666666666667" aria-valuetext="41.66666666666667%">
+</div>
+</div>
+<p style="--text-fz: var(--mantine-font-size-sm); --text-lh: var(--mantine-line-height-sm);" class="mantine-focus-auto m_b6d8b162 mantine-Text-root" data-size="sm">残り 28 / 48</p>
+</div>
+</div>
+<div class="fieldContainer" data-layout-mode="grid" data-grid-columns="2">
+<div class="gridField" data-field-uid="view_skill_points" data-grid-span="1">
+<div class="m_46b77525 mantine-InputWrapper-root mantine-TextInput-root" data-size="sm">
+<label style="--input-label-size: var(--mantine-font-size-sm);" class="m_8fdc1311 mantine-InputWrapper-label mantine-TextInput-label" data-size="sm" for="mantine-X" id="mantine-X">技能ポイント</label>
+<div style="--input-height: var(--input-height-sm); --input-fz: var(--mantine-font-size-sm);" class="m_6c018570 mantine-Input-wrapper mantine-TextInput-wrapper" data-variant="default" data-size="sm">
+<input class="m_8fb7ebe7 mantine-Input-input mantine-TextInput-input" data-variant="default" readonly="" id="mantine-X" value="48">
+</div>
+</div>
+</div>
+<div class="gridField" data-field-uid="view_custom_skills" data-grid-span="full">
+<div style="width: 100%;" class="m_1b7284a3 mantine-Paper-root" data-with-border="true" data-list-field="view_custom_skills">
+<div style="--stack-gap: var(--mantine-spacing-sm); --stack-align: stretch; --stack-justify: flex-start;" class="m_6d731127 mantine-Stack-root">
+<div>
+<p style="font-weight: 600;" class="mantine-focus-auto m_b6d8b162 mantine-Text-root">カスタム技能</p>
+</div>
+<div class="tableScroll">
+<table style="--table-vertical-spacing: var(--mantine-spacing-xs);" class="m_b23fa0ef mantine-Table-table" data-with-table-border="true">
+<thead class="m_b242d975 mantine-Table-thead">
+<tr class="m_4e7aa4fd mantine-Table-tr" data-with-row-border="true">
+<th class="m_4e7aa4f3 mantine-Table-th" data-with-column-border="true" scope="col">行</th>
+<th class="m_4e7aa4f3 mantine-Table-th" data-with-column-border="true" scope="col" data-list-item-field-uid="view_row_name">技能名</th>
+<th class="m_4e7aa4f3 mantine-Table-th" data-with-column-border="true" scope="col" data-list-item-field-uid="view_row_score">技能値</th>
+<th class="m_4e7aa4f3 mantine-Table-th" data-with-column-border="true" scope="col">操作</th>
+</tr>
+</thead>
+<tbody class="m_b2404537 mantine-Table-tbody">
+<tr class="m_4e7aa4fd mantine-Table-tr" data-with-row-border="true" data-list-row-id="view-row-1" data-list-row-index="0">
+<th class="m_4e7aa4f3 mantine-Table-th" data-with-column-border="true" scope="row">1</th>
+<td class="m_4e7aa4ef mantine-Table-td" data-with-column-border="true" data-list-item-field-uid="view_row_name">
+<div class="m_46b77525 mantine-InputWrapper-root mantine-TextInput-root" data-size="sm">
+<div style="--input-height: var(--input-height-sm); --input-fz: var(--mantine-font-size-sm);" class="m_6c018570 mantine-Input-wrapper mantine-TextInput-wrapper" data-variant="default" data-size="sm">
+<input class="m_8fb7ebe7 mantine-Input-input mantine-TextInput-input" data-variant="default" aria-label="カスタム技能 1 行目: 技能名" maxlength="64" id="mantine-X" value="図書館">
+</div>
+</div>
+</td>
+<td class="m_4e7aa4ef mantine-Table-td" data-with-column-border="true" data-list-item-field-uid="view_row_score">
+<div style="--stack-gap: var(--mantine-spacing-xs); --stack-align: stretch; --stack-justify: flex-start;" class="m_6d731127 mantine-Stack-root">
+<div class="m_e2f5cd4e m_46b77525 mantine-InputWrapper-root mantine-NumberInput-root" data-size="sm">
+<div style="--input-height: var(--input-height-sm); --input-fz: var(--mantine-font-size-sm); --input-right-section-width: var(--ni-right-section-width-sm);" class="m_6c018570 mantine-Input-wrapper mantine-NumberInput-wrapper" data-variant="default" data-size="sm" data-with-right-section="true">
+<input inputmode="decimal" class="m_8fb7ebe7 mantine-Input-input mantine-NumberInput-input" data-variant="default" aria-label="カスタム技能 1 行目: 技能値" id="mantine-X" type="text" value="55">
+<div data-position="right" class="m_82577fc2 mantine-Input-section mantine-NumberInput-section">
+<div class="m_95e17d22 mantine-NumberInput-controls" style="--ni-chevron-size: var(--ni-chevron-size-sm);">
+<button class="mantine-focus-auto m_80b4b171 mantine-NumberInput-control m_87cf2631 mantine-UnstyledButton-root" data-direction="up" type="button" tabindex="-1" aria-hidden="true">
+<svg style="transform: rotate(180deg);" viewBox="0 0 15 15" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M3.13523 6.15803C3.3241 5.95657 3.64052 5.94637 3.84197 6.13523L7.5 9.56464L11.158 6.13523C11.3595 5.94637 11.6759 5.95657 11.8648 6.15803C12.0536 6.35949 12.0434 6.67591 11.842 6.86477L7.84197 10.6148C7.64964 10.7951 7.35036 10.7951 7.15803 10.6148L3.15803 6.86477C2.95657 6.67591 2.94637 6.35949 3.13523 6.15803Z" fill="currentColor" fill-rule="evenodd" clip-rule="evenodd">
+</path>
+</svg>
+</button>
+<button class="mantine-focus-auto m_80b4b171 mantine-NumberInput-control m_87cf2631 mantine-UnstyledButton-root" data-direction="down" type="button" tabindex="-1" aria-hidden="true">
+<svg viewBox="0 0 15 15" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M3.13523 6.15803C3.3241 5.95657 3.64052 5.94637 3.84197 6.13523L7.5 9.56464L11.158 6.13523C11.3595 5.94637 11.6759 5.95657 11.8648 6.15803C12.0536 6.35949 12.0434 6.67591 11.842 6.86477L7.84197 10.6148C7.64964 10.7951 7.35036 10.7951 7.15803 10.6148L3.15803 6.86477C2.95657 6.67591 2.94637 6.35949 3.13523 6.15803Z" fill="currentColor" fill-rule="evenodd" clip-rule="evenodd">
+</path>
+</svg>
+</button>
+</div>
+</div>
+</div>
+</div>
+</div>
+</td>
+<td class="m_4e7aa4ef mantine-Table-td" data-with-column-border="true">
+<button style="--button-height: var(--button-height-xs); --button-padding-x: var(--button-padding-x-xs); --button-fz: var(--mantine-font-size-xs); --button-bg: var(--mantine-color-blue-light); --button-hover: var(--mantine-color-blue-light-hover); --button-color: var(--mantine-color-blue-light-color); --button-bd: calc(0.0625rem * var(--mantine-scale)) solid transparent;" class="mantine-focus-auto mantine-active m_77c9d27d mantine-Button-root m_87cf2631 mantine-UnstyledButton-root" data-variant="light" data-size="xs" type="button" aria-label="カスタム技能 1 行目を削除">
+<span class="m_80f1301b mantine-Button-inner">
+<span class="m_811560b9 mantine-Button-label">削除</span>
+</span>
+</button>
+</td>
+</tr>
+<tr class="m_4e7aa4fd mantine-Table-tr" data-with-row-border="true" data-list-row-id="view-row-2" data-list-row-index="1">
+<th class="m_4e7aa4f3 mantine-Table-th" data-with-column-border="true" scope="row">2</th>
+<td class="m_4e7aa4ef mantine-Table-td" data-with-column-border="true" data-list-item-field-uid="view_row_name">
+<div class="m_46b77525 mantine-InputWrapper-root mantine-TextInput-root" data-size="sm">
+<div style="--input-height: var(--input-height-sm); --input-fz: var(--mantine-font-size-sm);" class="m_6c018570 mantine-Input-wrapper mantine-TextInput-wrapper" data-variant="default" data-size="sm">
+<input class="m_8fb7ebe7 mantine-Input-input mantine-TextInput-input" data-variant="default" aria-label="カスタム技能 2 行目: 技能名" maxlength="64" id="mantine-X" value="目星">
+</div>
+</div>
+</td>
+<td class="m_4e7aa4ef mantine-Table-td" data-with-column-border="true" data-list-item-field-uid="view_row_score">
+<div style="--stack-gap: var(--mantine-spacing-xs); --stack-align: stretch; --stack-justify: flex-start;" class="m_6d731127 mantine-Stack-root">
+<div class="m_e2f5cd4e m_46b77525 mantine-InputWrapper-root mantine-NumberInput-root" data-size="sm">
+<div style="--input-height: var(--input-height-sm); --input-fz: var(--mantine-font-size-sm); --input-right-section-width: var(--ni-right-section-width-sm);" class="m_6c018570 mantine-Input-wrapper mantine-NumberInput-wrapper" data-variant="default" data-size="sm" data-with-right-section="true">
+<input inputmode="decimal" class="m_8fb7ebe7 mantine-Input-input mantine-NumberInput-input" data-variant="default" aria-label="カスタム技能 2 行目: 技能値" id="mantine-X" type="text" value="70">
+<div data-position="right" class="m_82577fc2 mantine-Input-section mantine-NumberInput-section">
+<div class="m_95e17d22 mantine-NumberInput-controls" style="--ni-chevron-size: var(--ni-chevron-size-sm);">
+<button class="mantine-focus-auto m_80b4b171 mantine-NumberInput-control m_87cf2631 mantine-UnstyledButton-root" data-direction="up" type="button" tabindex="-1" aria-hidden="true">
+<svg style="transform: rotate(180deg);" viewBox="0 0 15 15" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M3.13523 6.15803C3.3241 5.95657 3.64052 5.94637 3.84197 6.13523L7.5 9.56464L11.158 6.13523C11.3595 5.94637 11.6759 5.95657 11.8648 6.15803C12.0536 6.35949 12.0434 6.67591 11.842 6.86477L7.84197 10.6148C7.64964 10.7951 7.35036 10.7951 7.15803 10.6148L3.15803 6.86477C2.95657 6.67591 2.94637 6.35949 3.13523 6.15803Z" fill="currentColor" fill-rule="evenodd" clip-rule="evenodd">
+</path>
+</svg>
+</button>
+<button class="mantine-focus-auto m_80b4b171 mantine-NumberInput-control m_87cf2631 mantine-UnstyledButton-root" data-direction="down" type="button" tabindex="-1" aria-hidden="true">
+<svg viewBox="0 0 15 15" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M3.13523 6.15803C3.3241 5.95657 3.64052 5.94637 3.84197 6.13523L7.5 9.56464L11.158 6.13523C11.3595 5.94637 11.6759 5.95657 11.8648 6.15803C12.0536 6.35949 12.0434 6.67591 11.842 6.86477L7.84197 10.6148C7.64964 10.7951 7.35036 10.7951 7.15803 10.6148L3.15803 6.86477C2.95657 6.67591 2.94637 6.35949 3.13523 6.15803Z" fill="currentColor" fill-rule="evenodd" clip-rule="evenodd">
+</path>
+</svg>
+</button>
+</div>
+</div>
+</div>
+</div>
+</div>
+</td>
+<td class="m_4e7aa4ef mantine-Table-td" data-with-column-border="true">
+<button style="--button-height: var(--button-height-xs); --button-padding-x: var(--button-padding-x-xs); --button-fz: var(--mantine-font-size-xs); --button-bg: var(--mantine-color-blue-light); --button-hover: var(--mantine-color-blue-light-hover); --button-color: var(--mantine-color-blue-light-color); --button-bd: calc(0.0625rem * var(--mantine-scale)) solid transparent;" class="mantine-focus-auto mantine-active m_77c9d27d mantine-Button-root m_87cf2631 mantine-UnstyledButton-root" data-variant="light" data-size="xs" type="button" aria-label="カスタム技能 2 行目を削除">
+<span class="m_80f1301b mantine-Button-inner">
+<span class="m_811560b9 mantine-Button-label">削除</span>
+</span>
+</button>
+</td>
+</tr>
+</tbody>
+</table>
+</div>
+<button style="--button-bg: var(--mantine-color-blue-light); --button-hover: var(--mantine-color-blue-light-hover); --button-color: var(--mantine-color-blue-light-color); --button-bd: calc(0.0625rem * var(--mantine-scale)) solid transparent;" class="mantine-focus-auto mantine-active m_77c9d27d mantine-Button-root m_87cf2631 mantine-UnstyledButton-root" data-variant="light" type="button" aria-label="カスタム技能: 行を追加">
+<span class="m_80f1301b mantine-Button-inner">
+<span class="m_811560b9 mantine-Button-label">行を追加</span>
+</span>
+</button>
+</div>
+</div>
+</div>
+</div>
+<div style="--stack-gap: var(--mantine-spacing-xs); --stack-align: stretch; --stack-justify: flex-start;" class="m_6d731127 mantine-Stack-root">
+<div style="--group-gap: var(--mantine-spacing-xs); --group-align: center; --group-justify: flex-start; --group-wrap: wrap;" class="m_4081bf90 mantine-Group-root">
+<h3 style="--title-fw: var(--mantine-h3-font-weight); --title-lh: var(--mantine-h3-line-height); --title-fz: var(--mantine-h3-font-size);" class="m_8a5d1357 mantine-Title-root" data-order="3">技能値</h3>
+<div class="m_347db0ec mantine-Badge-root" data-block-cap="25">
+<span class="m_5add502a mantine-Badge-label">上限 25</span>
+</div>
+</div>
+<div class="fieldContainer" data-layout-mode="grid" data-grid-columns="2">
+<div class="gridField" data-field-uid="view_skill_total" data-grid-span="1">
+<div style="--stack-gap: calc(0.25rem * var(--mantine-scale)); --stack-align: stretch; --stack-justify: flex-start;" class="m_6d731127 mantine-Stack-root">
+<p style="--text-fz: var(--mantine-font-size-sm); --text-lh: var(--mantine-line-height-sm); font-weight: 500;" class="mantine-focus-auto m_b6d8b162 mantine-Text-root" data-size="sm">目星</p>
+<button style="--button-bg: var(--mantine-color-default); --button-hover: var(--mantine-color-default-hover); --button-color: var(--mantine-color-default-color); --button-bd: calc(0.0625rem * var(--mantine-scale)) solid var(--mantine-color-default-border);" class="mantine-focus-auto mantine-active m_77c9d27d mantine-Button-root m_87cf2631 mantine-UnstyledButton-root" data-variant="default" data-block="true" type="button" aria-label="目星: 内訳を編集" data-parts-popover-trigger="view_skill_total" aria-haspopup="dialog" aria-expanded="false" id="mantine-X">
+<span class="m_80f1301b mantine-Button-inner">
+<span class="m_811560b9 mantine-Button-label">
+<span class="mantine-focus-auto m_b6d8b162 mantine-Text-root" data-field-display-value="view_skill_total">30</span>
+</span>
+</span>
+</button>
+<p style="--text-fz: var(--mantine-font-size-sm); --text-lh: var(--mantine-line-height-sm);" class="mantine-focus-auto m_b6d8b162 mantine-Text-root" data-size="sm" data-field-constraint-warning="view_skill_total">上限 25 を超えています（現在 30）</p>
+</div>
+</div>
+</div>
+</div>
+</section>
+<section style="--stack-gap: var(--mantine-spacing-sm); --stack-align: stretch; --stack-justify: flex-start;" class="m_6d731127 mantine-Stack-root">
+<h2 style="--title-fw: var(--mantine-h2-font-weight); --title-lh: var(--mantine-h2-line-height); --title-fz: var(--mantine-h2-font-size);" class="m_8a5d1357 mantine-Title-root" data-order="2">内訳表</h2>
+<div class="fieldContainer" data-layout-mode="table">
+<div class="tableScroll">
+<table style="--table-vertical-spacing: var(--mantine-spacing-sm);" class="m_b23fa0ef mantine-Table-table" data-with-table-border="true">
+<thead class="m_b242d975 mantine-Table-thead">
+<tr class="m_4e7aa4fd mantine-Table-tr" data-with-row-border="true" data-table-header-mode="parts">
+<th class="m_4e7aa4f3 mantine-Table-th" data-with-column-border="true" scope="col" data-table-column="label">項目</th>
+<th class="m_4e7aa4f3 mantine-Table-th" data-with-column-border="true" scope="col" data-table-column="part" data-parts-key="career">職業</th>
+<th class="m_4e7aa4f3 mantine-Table-th" data-with-column-border="true" scope="col" data-table-column="part" data-parts-key="hobby">興味</th>
+<th class="m_4e7aa4f3 mantine-Table-th" data-with-column-border="true" scope="col" data-table-column="total">合計</th>
+</tr>
+</thead>
+<tbody class="m_b2404537 mantine-Table-tbody">
+<tr class="m_4e7aa4fd mantine-Table-tr" data-with-row-border="true" data-field-uid="view_table_a" data-table-row-mode="parts">
+<th class="m_4e7aa4f3 mantine-Table-th" data-with-column-border="true" id="_r_X_" scope="row" data-table-column="label">回避</th>
+<td class="m_4e7aa4ef mantine-Table-td" data-with-column-border="true" data-table-column="part" data-parts-key="career" data-parts-declared="true">
+<div class="m_e2f5cd4e m_46b77525 mantine-InputWrapper-root mantine-NumberInput-root" data-size="sm">
+<div style="--input-height: var(--input-height-sm); --input-fz: var(--mantine-font-size-sm); --input-right-section-width: var(--ni-right-section-width-sm);" class="m_6c018570 mantine-Input-wrapper mantine-NumberInput-wrapper" data-variant="default" data-size="sm" data-with-right-section="true">
+<input inputmode="decimal" class="m_8fb7ebe7 mantine-Input-input mantine-NumberInput-input" data-variant="default" aria-label="回避: 職業" id="mantine-X" type="text" value="4">
+<div data-position="right" class="m_82577fc2 mantine-Input-section mantine-NumberInput-section">
+<div class="m_95e17d22 mantine-NumberInput-controls" style="--ni-chevron-size: var(--ni-chevron-size-sm);">
+<button class="mantine-focus-auto m_80b4b171 mantine-NumberInput-control m_87cf2631 mantine-UnstyledButton-root" data-direction="up" type="button" tabindex="-1" aria-hidden="true">
+<svg style="transform: rotate(180deg);" viewBox="0 0 15 15" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M3.13523 6.15803C3.3241 5.95657 3.64052 5.94637 3.84197 6.13523L7.5 9.56464L11.158 6.13523C11.3595 5.94637 11.6759 5.95657 11.8648 6.15803C12.0536 6.35949 12.0434 6.67591 11.842 6.86477L7.84197 10.6148C7.64964 10.7951 7.35036 10.7951 7.15803 10.6148L3.15803 6.86477C2.95657 6.67591 2.94637 6.35949 3.13523 6.15803Z" fill="currentColor" fill-rule="evenodd" clip-rule="evenodd">
+</path>
+</svg>
+</button>
+<button class="mantine-focus-auto m_80b4b171 mantine-NumberInput-control m_87cf2631 mantine-UnstyledButton-root" data-direction="down" type="button" tabindex="-1" aria-hidden="true">
+<svg viewBox="0 0 15 15" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M3.13523 6.15803C3.3241 5.95657 3.64052 5.94637 3.84197 6.13523L7.5 9.56464L11.158 6.13523C11.3595 5.94637 11.6759 5.95657 11.8648 6.15803C12.0536 6.35949 12.0434 6.67591 11.842 6.86477L7.84197 10.6148C7.64964 10.7951 7.35036 10.7951 7.15803 10.6148L3.15803 6.86477C2.95657 6.67591 2.94637 6.35949 3.13523 6.15803Z" fill="currentColor" fill-rule="evenodd" clip-rule="evenodd">
+</path>
+</svg>
+</button>
+</div>
+</div>
+</div>
+</div>
+</td>
+<td class="m_4e7aa4ef mantine-Table-td" data-with-column-border="true" data-table-column="part" data-parts-key="hobby" data-parts-declared="true">
+<div class="m_e2f5cd4e m_46b77525 mantine-InputWrapper-root mantine-NumberInput-root" data-size="sm">
+<div style="--input-height: var(--input-height-sm); --input-fz: var(--mantine-font-size-sm); --input-right-section-width: var(--ni-right-section-width-sm);" class="m_6c018570 mantine-Input-wrapper mantine-NumberInput-wrapper" data-variant="default" data-size="sm" data-with-right-section="true">
+<input inputmode="decimal" class="m_8fb7ebe7 mantine-Input-input mantine-NumberInput-input" data-variant="default" aria-label="回避: 興味" id="mantine-X" type="text" value="2">
+<div data-position="right" class="m_82577fc2 mantine-Input-section mantine-NumberInput-section">
+<div class="m_95e17d22 mantine-NumberInput-controls" style="--ni-chevron-size: var(--ni-chevron-size-sm);">
+<button class="mantine-focus-auto m_80b4b171 mantine-NumberInput-control m_87cf2631 mantine-UnstyledButton-root" data-direction="up" type="button" tabindex="-1" aria-hidden="true">
+<svg style="transform: rotate(180deg);" viewBox="0 0 15 15" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M3.13523 6.15803C3.3241 5.95657 3.64052 5.94637 3.84197 6.13523L7.5 9.56464L11.158 6.13523C11.3595 5.94637 11.6759 5.95657 11.8648 6.15803C12.0536 6.35949 12.0434 6.67591 11.842 6.86477L7.84197 10.6148C7.64964 10.7951 7.35036 10.7951 7.15803 10.6148L3.15803 6.86477C2.95657 6.67591 2.94637 6.35949 3.13523 6.15803Z" fill="currentColor" fill-rule="evenodd" clip-rule="evenodd">
+</path>
+</svg>
+</button>
+<button class="mantine-focus-auto m_80b4b171 mantine-NumberInput-control m_87cf2631 mantine-UnstyledButton-root" data-direction="down" type="button" tabindex="-1" aria-hidden="true">
+<svg viewBox="0 0 15 15" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M3.13523 6.15803C3.3241 5.95657 3.64052 5.94637 3.84197 6.13523L7.5 9.56464L11.158 6.13523C11.3595 5.94637 11.6759 5.95657 11.8648 6.15803C12.0536 6.35949 12.0434 6.67591 11.842 6.86477L7.84197 10.6148C7.64964 10.7951 7.35036 10.7951 7.15803 10.6148L3.15803 6.86477C2.95657 6.67591 2.94637 6.35949 3.13523 6.15803Z" fill="currentColor" fill-rule="evenodd" clip-rule="evenodd">
+</path>
+</svg>
+</button>
+</div>
+</div>
+</div>
+</div>
+</td>
+<td class="m_4e7aa4ef mantine-Table-td" data-with-column-border="true" data-table-column="total">
+<button style="--button-bg: var(--mantine-color-default); --button-hover: var(--mantine-color-default-hover); --button-color: var(--mantine-color-default-color); --button-bd: calc(0.0625rem * var(--mantine-scale)) solid var(--mantine-color-default-border);" class="mantine-focus-auto mantine-active m_77c9d27d mantine-Button-root m_87cf2631 mantine-UnstyledButton-root" data-variant="default" data-block="true" type="button" aria-label="回避: 内訳を編集" data-parts-popover-trigger="view_table_a" aria-haspopup="dialog" aria-expanded="false" id="mantine-X">
+<span class="m_80f1301b mantine-Button-inner">
+<span class="m_811560b9 mantine-Button-label">
+<span class="mantine-focus-auto m_b6d8b162 mantine-Text-root" data-field-display-value="view_table_a">6</span>
+</span>
+</span>
+</button>
+</td>
+</tr>
+<tr class="m_4e7aa4fd mantine-Table-tr" data-with-row-border="true" data-field-uid="view_table_b" data-table-row-mode="parts">
+<th class="m_4e7aa4f3 mantine-Table-th" data-with-column-border="true" id="_r_X_" scope="row" data-table-column="label">聞き耳</th>
+<td class="m_4e7aa4ef mantine-Table-td" data-with-column-border="true" data-table-column="part" data-parts-key="career" data-parts-declared="false">
+</td>
+<td class="m_4e7aa4ef mantine-Table-td" data-with-column-border="true" data-table-column="part" data-parts-key="hobby" data-parts-declared="true">
+<div class="m_e2f5cd4e m_46b77525 mantine-InputWrapper-root mantine-NumberInput-root" data-size="sm">
+<div style="--input-height: var(--input-height-sm); --input-fz: var(--mantine-font-size-sm); --input-right-section-width: var(--ni-right-section-width-sm);" class="m_6c018570 mantine-Input-wrapper mantine-NumberInput-wrapper" data-variant="default" data-size="sm" data-with-right-section="true">
+<input inputmode="decimal" class="m_8fb7ebe7 mantine-Input-input mantine-NumberInput-input" data-variant="default" aria-label="聞き耳: 興味" id="mantine-X" type="text" value="3">
+<div data-position="right" class="m_82577fc2 mantine-Input-section mantine-NumberInput-section">
+<div class="m_95e17d22 mantine-NumberInput-controls" style="--ni-chevron-size: var(--ni-chevron-size-sm);">
+<button class="mantine-focus-auto m_80b4b171 mantine-NumberInput-control m_87cf2631 mantine-UnstyledButton-root" data-direction="up" type="button" tabindex="-1" aria-hidden="true">
+<svg style="transform: rotate(180deg);" viewBox="0 0 15 15" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M3.13523 6.15803C3.3241 5.95657 3.64052 5.94637 3.84197 6.13523L7.5 9.56464L11.158 6.13523C11.3595 5.94637 11.6759 5.95657 11.8648 6.15803C12.0536 6.35949 12.0434 6.67591 11.842 6.86477L7.84197 10.6148C7.64964 10.7951 7.35036 10.7951 7.15803 10.6148L3.15803 6.86477C2.95657 6.67591 2.94637 6.35949 3.13523 6.15803Z" fill="currentColor" fill-rule="evenodd" clip-rule="evenodd">
+</path>
+</svg>
+</button>
+<button class="mantine-focus-auto m_80b4b171 mantine-NumberInput-control m_87cf2631 mantine-UnstyledButton-root" data-direction="down" type="button" tabindex="-1" aria-hidden="true">
+<svg viewBox="0 0 15 15" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M3.13523 6.15803C3.3241 5.95657 3.64052 5.94637 3.84197 6.13523L7.5 9.56464L11.158 6.13523C11.3595 5.94637 11.6759 5.95657 11.8648 6.15803C12.0536 6.35949 12.0434 6.67591 11.842 6.86477L7.84197 10.6148C7.64964 10.7951 7.35036 10.7951 7.15803 10.6148L3.15803 6.86477C2.95657 6.67591 2.94637 6.35949 3.13523 6.15803Z" fill="currentColor" fill-rule="evenodd" clip-rule="evenodd">
+</path>
+</svg>
+</button>
+</div>
+</div>
+</div>
+</div>
+</td>
+<td class="m_4e7aa4ef mantine-Table-td" data-with-column-border="true" data-table-column="total">
+<button style="--button-bg: var(--mantine-color-default); --button-hover: var(--mantine-color-default-hover); --button-color: var(--mantine-color-default-color); --button-bd: calc(0.0625rem * var(--mantine-scale)) solid var(--mantine-color-default-border);" class="mantine-focus-auto mantine-active m_77c9d27d mantine-Button-root m_87cf2631 mantine-UnstyledButton-root" data-variant="default" data-block="true" type="button" aria-label="聞き耳: 内訳を編集" data-parts-popover-trigger="view_table_b" aria-haspopup="dialog" aria-expanded="false" id="mantine-X">
+<span class="m_80f1301b mantine-Button-inner">
+<span class="m_811560b9 mantine-Button-label">
+<span class="mantine-focus-auto m_b6d8b162 mantine-Text-root" data-field-display-value="view_table_b">3</span>
+</span>
+</span>
+</button>
+</td>
+</tr>
+</tbody>
+</table>
+</div>
+</div>
+</section>
+</div>"
+`)
+  })
+
+  // Test intent: front AI.md の D-R2 に対し、view が第三の編集 UI を作らず、
+  // renderField・振り直し・変更 callback の全経路を閉じることを固定する（VW-1）。
+  it('VW-1: view では編集部品と編集 callback を使わない', () => {
+    const onChange = jest.fn()
+    const onPartsChange = jest.fn()
+    const renderField = jest.fn((_field: SheetField, defaultNode: ReactNode) => defaultNode)
+
+    render(
+      <MantineProvider>
+        <TemplateFormRenderer
+          template={viewTemplate}
+          values={viewValues}
+          onChange={onChange}
+          onPartsChange={onPartsChange}
+          renderField={renderField}
+          creationRollReroll={{ onRequest: jest.fn() }}
+          view={{}}
+        />
+      </MantineProvider>
+    )
+
+    expect(screen.queryAllByRole('textbox')).toHaveLength(0)
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
+    expect(screen.queryAllByRole('combobox')).toHaveLength(0)
+    expect(screen.queryAllByRole('button')).toHaveLength(0)
+    expect(renderField).not.toHaveBeenCalled()
+    expect(document.querySelector('[data-creation-roll-reroll]')).toBeNull()
+    expect(onChange).not.toHaveBeenCalled()
+    expect(onPartsChange).not.toHaveBeenCalled()
+  })
+
+  // Test intent: front AI.md の D-R2（値を描くのは TFR だけ）に対し、型別の文字・list 行・table 内訳・
+  // annotation の表示と、値が無い・壊れているときの「—」への退化を同じ view 経路で固定する（VW-2）。
+  it('VW-2: 型ごとの値を文字で描き、table の宣言内訳と合計を分ける', () => {
+    render(
+      <MantineProvider>
+        <TemplateFormRenderer template={viewTemplate} values={viewValues} view={{}} />
+      </MantineProvider>
+    )
+
+    const valueText = (fieldUid: string) =>
+      document.querySelector(`[data-view-value="${fieldUid}"]`)?.textContent
+    expect(valueText('view_edu')).toBe('12')
+    expect(valueText('view_name')).toBe('綾瀬')
+    expect(valueText('view_veteran')).toBe('はい')
+    expect(valueText('view_role')).toBe('探偵')
+    expect(valueText('view_skill_points')).toBe('48')
+    expect(valueText('view_hp')).toBe('7 / 12')
+    expect(valueText('view_skill_total')).toBe('30')
+    expect(Array.from(document.querySelectorAll('[data-view-value="view_row_name"]')).map((node) => node.textContent))
+      .toEqual(['図書館', '目星'])
+    expect(Array.from(document.querySelectorAll('[data-view-value="view_row_score"]')).map((node) => node.textContent))
+      .toEqual(['55', '70'])
+    expect(screen.getByText('残り 28 / 48')).toBeTruthy()
+    expect(screen.getByText('上限 25 を超えています（現在 30）')).toBeTruthy()
+
+    const tableARow = document.querySelector('[data-field-uid="view_table_a"]') as HTMLElement
+    const tableBRow = document.querySelector('[data-field-uid="view_table_b"]') as HTMLElement
+    expect(tableARow.querySelector('[data-parts-key="career"]')?.textContent).toBe('4')
+    expect(tableARow.querySelector('[data-parts-key="hobby"]')?.textContent).toBe('2')
+    expect(tableARow.querySelector('[data-view-value="view_table_a"]')?.textContent).toBe('6')
+    expect(tableBRow.querySelector('[data-parts-key="career"]')?.textContent).toBe('')
+    expect(tableBRow.querySelector('[data-parts-key="hobby"]')?.textContent).toBe('3')
+    expect(tableBRow.querySelector('[data-view-value="view_table_b"]')?.textContent).toBe('3')
+
+    cleanup()
+    const rollTemplate: SheetTemplate = {
+      ...viewTemplate,
+      sections: viewTemplate.sections.map((section, sectionIndex) => sectionIndex === 0
+        ? {
+          ...section,
+          fields: [
+            ...section.fields,
+            { id: 'luck-roll', uid: 'view_roll', label: '幸運', type: 'roll', notation: '1d100' }
+          ]
+        }
+        : section)
+    }
+    render(
+      <MantineProvider>
+        <TemplateFormRenderer
+          template={rollTemplate}
+          values={{ ...viewValues, view_roll: 31 }}
+          view={{ sectionIndexes: [0] }}
+        />
+      </MantineProvider>
+    )
+    expect(document.querySelector('[data-view-value="view_roll"]')?.textContent).toBe('31')
+
+    cleanup()
+    render(
+      <MantineProvider>
+        <TemplateFormRenderer
+          template={viewTemplate}
+          values={{ ...viewValues, view_edu: undefined, view_name: '', view_veteran: false, view_role: 'unknown' }}
+          view={{ sectionIndexes: [0] }}
+        />
+      </MantineProvider>
+    )
+    expect(document.querySelector('[data-view-value="view_edu"]')?.textContent).toBe('—')
+    expect(document.querySelector('[data-view-value="view_name"]')?.textContent).toBe('—')
+    expect(document.querySelector('[data-view-value="view_veteran"]')?.textContent).toBe('いいえ')
+    expect(document.querySelector('[data-view-value="view_role"]')?.textContent).toBe('unknown')
+  })
+
+  // Test intent: design-v1-ui の「制約評価 API」節 SM-9(b)（未確定は「—」へ退化し、評価失敗だけを警告する）に対し、view が壊れた値を「—」に、評価できない track の最大値を警告 1 行にし、
+  // list の行では列を編集経路と同じに絞り（計算列を出さない）、track の最大値は評価せず宣言値で描くことを固定する（VW-2 退化）。
+  it('VW-2: 壊れた値と評価不能な track を表示用の退化形にする', () => {
+    const degradationTemplate: SheetTemplate = {
+      ...viewTemplate,
+      sections: [{
+        id: 'fallbacks',
+        label: '退化表示',
+        layout: { preset: 'stack' },
+        fields: [
+          { id: 'bad-boolean', uid: 'view_bad_boolean', label: '不正真偽', type: 'scalar', valueType: 'boolean' },
+          {
+            id: 'bad-select',
+            uid: 'view_bad_select',
+            label: '不正選択',
+            type: 'scalar',
+            valueType: 'select',
+            options: [{ label: '有効', value: 'valid' }]
+          },
+          {
+            id: 'missing-computed',
+            uid: 'view_missing_computed',
+            label: '未算出',
+            type: 'computed',
+            resultType: 'number',
+            formula: '1'
+          },
+          { id: 'source', uid: 'view_track_source', label: '最大値の元', type: 'scalar', valueType: 'number' },
+          {
+            id: 'indeterminate-track',
+            uid: 'view_indeterminate_track',
+            label: '未確定トラック',
+            type: 'track',
+            max: { formula: '{fallbacks.source}' },
+            style: 'gauge'
+          },
+          {
+            id: 'bad-parts',
+            uid: 'view_bad_parts',
+            label: '不正内訳',
+            type: 'scalar',
+            valueType: 'number',
+            partsKeys: [{ id: 'career', label: '職業' }, { id: 'hobby', label: '興味' }]
+          },
+          { id: 'not-a-list', uid: 'view_not_a_list', label: '不正リスト', type: 'list', itemFields: [] },
+          {
+            id: 'error-track',
+            uid: 'view_error_track',
+            label: '評価失敗トラック',
+            type: 'track',
+            max: { formula: '1 / 0' },
+            style: 'gauge'
+          },
+          {
+            id: 'filtered-list',
+            uid: 'view_filtered_list',
+            label: '列選択リスト',
+            type: 'list',
+            itemFields: [
+              { id: 'name', uid: 'view_row_name', label: '名前', type: 'scalar', valueType: 'text' },
+              { id: 'track', uid: 'view_row_track', label: '行トラック', type: 'track', max: 8, style: 'gauge' },
+              {
+                id: 'formula-track',
+                uid: 'view_row_formula_track',
+                label: '式トラック',
+                type: 'track',
+                max: { formula: '8' },
+                style: 'gauge'
+              },
+              {
+                id: 'computed',
+                uid: 'view_row_computed',
+                label: '行算出値',
+                type: 'computed',
+                resultType: 'number',
+                formula: '1'
+              }
+            ]
+          }
+        ]
+      }]
+    }
+    render(
+      <MantineProvider>
+        <TemplateFormRenderer
+          template={degradationTemplate}
+          values={{
+            view_bad_boolean: 'true',
+            view_bad_select: 1,
+            view_indeterminate_track: 6,
+            view_bad_parts: { parts: { career: 4, hobby: undefined } },
+            view_not_a_list: { rowId: 'not-an-array' },
+            view_error_track: 5,
+            view_filtered_list: [{
+              rowId: 'view-degradation-row',
+              view_row_name: '図書館',
+              view_row_formula_track: 3,
+              view_row_computed: 99
+            }]
+          }}
+          view={{}}
+        />
+      </MantineProvider>
+    )
+
+    const valueText = (fieldUid: string) =>
+      document.querySelector(`[data-view-value="${fieldUid}"]`)?.textContent
+    expect(valueText('view_bad_boolean')).toBe('—')
+    expect(valueText('view_bad_select')).toBe('—')
+    expect(valueText('view_missing_computed')).toBe('—')
+    expect(valueText('view_indeterminate_track')).toBe('6 / —')
+    expect(document.querySelector('[data-track-max-error="view_indeterminate_track"]')).toBeNull()
+    expect(valueText('view_bad_parts')).toBe('—')
+
+    const emptyList = document.querySelector('[data-list-empty="view_not_a_list"]')
+    expect(emptyList?.textContent).toBe('行がありません')
+    expect(emptyList?.parentElement?.querySelectorAll('[data-list-row-id]')).toHaveLength(0)
+
+    expect(valueText('view_error_track')).toBe('5')
+    expect(document.querySelector('[data-track-max-error="view_error_track"]')?.textContent)
+      .toBe('最大値を評価できません')
+    expect(valueText('view_row_track')).toBe('— / 8')
+    expect(valueText('view_row_formula_track')).toBe('3 / —')
+    expect(document.querySelector('[data-list-item-field-uid="view_row_computed"]')).toBeNull()
+  })
+
+  // Test intent: front AI.md「テンプレートの見せ方」（TFR にはひな形全体を渡し、描くまとまりは添字で選ぶ。一部のまとまりだけの
+  // ひな形で評価すると、まとまりを跨ぐ式〔pool の total〕が壊れる）に対し、section 選択は描画順だけへ作用し、
+  // template 全体の annotation 評価と宣言 index 対応を変えないことを固定する（VW-3）。
+  it('VW-3: sectionIndexes の指定順だけを描き、評価は template 全体で行う', () => {
+    render(
+      <MantineProvider>
+        <TemplateFormRenderer template={viewTemplate} values={viewValues} view={{ sectionIndexes: [1] }} />
+      </MantineProvider>
+    )
+    expect(screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent)).toEqual(['技能'])
+    expect(document.querySelector('[data-view-value="view_skill_points"]')?.textContent).toBe('48')
+    expect(screen.getByText('残り 28 / 48')).toBeTruthy()
+
+    cleanup()
+    render(
+      <MantineProvider>
+        <TemplateFormRenderer template={viewTemplate} values={viewValues} view={{ sectionIndexes: [2, 0] }} />
+      </MantineProvider>
+    )
+    expect(screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent))
+      .toEqual(['内訳表', '能力値'])
+
+    cleanup()
+    expect(() => render(
+      <MantineProvider>
+        <TemplateFormRenderer template={viewTemplate} values={viewValues} view={{ sectionIndexes: [5] }} />
+      </MantineProvider>
+    )).not.toThrow()
+    expect(screen.queryAllByRole('heading', { level: 2 })).toHaveLength(0)
+
+    cleanup()
+    render(
+      <MantineProvider>
+        <TemplateFormRenderer template={viewTemplate} values={viewValues} view={{}} />
+      </MantineProvider>
+    )
+    expect(screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent))
+      .toEqual(['能力値', '技能', '内訳表'])
+  })
+
+  // Test intent: front AI.md「テンプレートの見せ方」（TFR にはひな形全体を渡し、評価はひな形全体で 1 回）と layout-phase-b-decisions-2026-11-01.md の S7 の節の末尾（隠す段は評価の後・描く直前）に対し、hiddenFieldUids が描画だけに作用し、同じまとまりの pool の残りを変えないことを固定する（VW-5）。
+  it('VW-5: hiddenFieldUids の項目を描かず、pool の残りを変えない', () => {
+    const secondaryField: SheetField = {
+      id: 'skill-secondary',
+      uid: 'view_skill_secondary',
+      label: '二つ目の配点',
+      type: 'scalar',
+      valueType: 'number',
+      partsKeys: [{ id: 'career', label: '職業' }]
+    }
+    const poolTemplate: SheetTemplate = {
+      ...viewTemplate,
+      sections: viewTemplate.sections.map((section, sectionIndex) => sectionIndex === 1
+        ? {
+          ...section,
+          fields: [
+            ...section.fields.map((field) => field.uid === 'view_skill_total'
+              ? { ...field, label: '隠す技能' }
+              : field),
+            secondaryField
+          ]
+        }
+        : section)
+    }
+    const poolValues = {
+      ...viewValues,
+      view_skill_total: { parts: { career: 15, hobby: 10 } },
+      view_skill_secondary: { parts: { career: 5 } }
+    }
+
+    render(
+      <MantineProvider>
+        <TemplateFormRenderer template={poolTemplate} values={poolValues} view={{ sectionIndexes: [1] }} />
+      </MantineProvider>
+    )
+    const remainingBefore = screen.getByText('残り 28 / 48').textContent
+    expect(document.querySelector('[data-view-value="view_skill_total"]')).not.toBeNull()
+    expect(document.querySelector('[data-view-value="view_skill_secondary"]')).not.toBeNull()
+
+    cleanup()
+    render(
+      <MantineProvider>
+        <TemplateFormRenderer
+          template={poolTemplate}
+          values={poolValues}
+          view={{ sectionIndexes: [1], hiddenFieldUids: new Set(['view_skill_total']) }}
+        />
+      </MantineProvider>
+    )
+
+    expect(document.querySelector('[data-field-uid="view_skill_total"]')).toBeNull()
+    expect(document.querySelector('[data-view-value="view_skill_total"]')).toBeNull()
+    expect(screen.queryByText('隠す技能')).toBeNull()
+    expect(screen.getByText('残り 28 / 48').textContent).toBe(remainingBefore)
+  })
+
+  // Test intent: layout-phase-b-decisions-2026-11-01.md の S7 の節の末尾（隠す段の帰結 = 空の block は見出しごと消える・table の内訳の列は残った行から作る）に対し、隠れた項目だけの block と table の行とその行だけが宣言した列が消え、showHidden で戻ることを固定する（VW-5b）。
+  it('VW-5b: 隠れた項目だけの block と table 行・専用列を描かない', () => {
+    const hiddenFieldUids = new Set(['view_skill_total', 'view_table_a'])
+
+    render(
+      <MantineProvider>
+        <TemplateFormRenderer
+          template={viewTemplate}
+          values={viewValues}
+          view={{ sectionIndexes: [1, 2], hiddenFieldUids }}
+        />
+      </MantineProvider>
+    )
+
+    expect(screen.queryByRole('heading', { name: '技能値' })).toBeNull()
+    expect(document.querySelector('[data-block-cap]')).toBeNull()
+    expect(document.querySelector('[data-field-uid="view_table_a"]')).toBeNull()
+    expect(document.querySelector('thead [data-parts-key="career"]')).toBeNull()
+    expect(document.querySelector('thead [data-parts-key="hobby"]')).not.toBeNull()
+
+    cleanup()
+    render(
+      <MantineProvider>
+        <TemplateFormRenderer
+          template={viewTemplate}
+          values={viewValues}
+          view={{ sectionIndexes: [1, 2], hiddenFieldUids, showHidden: true }}
+        />
+      </MantineProvider>
+    )
+
+    expect(screen.getByRole('heading', { name: '技能値' })).toBeTruthy()
+    expect(document.querySelector('[data-block-cap="25"]')).not.toBeNull()
+    expect(document.querySelector('[data-field-uid="view_table_a"]')).not.toBeNull()
+    expect(document.querySelector('thead [data-parts-key="career"]')).not.toBeNull()
+    expect(document.querySelector('thead [data-parts-key="hobby"]')).not.toBeNull()
+  })
+
+  // Test intent: 契約 C-24（閲覧者の一時状態は保存しない）に対し、showHidden の一時状態だけが隠れた項目を仮の文言「非表示の設定」の印つきで DOM に戻し、隠れていない項目には印が無いことを固定する（VW-6）。
+  it('VW-6: showHidden true で隠れた項目を印と値つきで描く', () => {
+    const hiddenFieldUids = new Set(['view_name'])
+
+    render(
+      <MantineProvider>
+        <TemplateFormRenderer
+          template={viewTemplate}
+          values={viewValues}
+          view={{ sectionIndexes: [0], hiddenFieldUids }}
+        />
+      </MantineProvider>
+    )
+    expect(document.querySelector('[data-view-hidden]')).toBeNull()
+    expect(screen.queryByText('非表示の設定')).toBeNull()
+
+    cleanup()
+    render(
+      <MantineProvider>
+        <TemplateFormRenderer
+          template={viewTemplate}
+          values={viewValues}
+          view={{ sectionIndexes: [0], hiddenFieldUids, showHidden: false }}
+        />
+      </MantineProvider>
+    )
+    expect(document.querySelector('[data-view-hidden]')).toBeNull()
+    expect(screen.queryByText('非表示の設定')).toBeNull()
+
+    cleanup()
+    render(
+      <MantineProvider>
+        <TemplateFormRenderer
+          template={viewTemplate}
+          values={viewValues}
+          view={{ sectionIndexes: [0], hiddenFieldUids, showHidden: true }}
+        />
+      </MantineProvider>
+    )
+    expect(document.querySelector('[data-view-hidden="view_name"]')?.textContent).toBe('非表示の設定')
+    expect(screen.getByText('非表示の設定')).toBeTruthy()
+    expect(document.querySelectorAll('[data-view-hidden]')).toHaveLength(1)
+    expect(document.querySelector('[data-view-value="view_name"]')?.textContent).toBe('綾瀬')
+  })
+
+  // Test intent: layout-phase-b-decisions-2026-11-01.md の S7 の節のつまみ valueSize（normal／large・既定 normal）に対し、large が renderViewValue の値の文字だけへ Mantine の lg として届き、normal と未指定は sm のままであることを固定する（VW-7）。
+  it('VW-7: valueSize large を直下・list 行・table 合計の値へ適用する', () => {
+    render(
+      <MantineProvider>
+        <TemplateFormRenderer template={viewTemplate} values={viewValues} view={{ valueSize: 'large' }} />
+      </MantineProvider>
+    )
+
+    const largeValues = [
+      document.querySelector('[data-view-value="view_edu"]'),
+      document.querySelector('[data-view-value="view_row_score"]'),
+      document.querySelector('[data-field-uid="view_table_a"] [data-view-value="view_table_a"]')
+    ] as HTMLElement[]
+    for (const value of largeValues) {
+      expect(value).not.toBeNull()
+      expect(value.getAttribute('data-view-value-size')).toBe('large')
+      expect(value.getAttribute('data-size')).toBe('lg')
+      expect(value.style.getPropertyValue('--text-fz')).toBe('var(--mantine-font-size-lg)')
+    }
+    const partCell = document.querySelector('[data-field-uid="view_table_a"] [data-parts-key="career"]')
+    expect(partCell?.hasAttribute('data-view-value-size')).toBe(false)
+    expect(partCell?.querySelector('[data-view-value-size]')).toBeNull()
+
+    for (const view of [{}, { valueSize: 'normal' as const }]) {
+      cleanup()
+      render(
+        <MantineProvider>
+          <TemplateFormRenderer template={viewTemplate} values={viewValues} view={view} />
+        </MantineProvider>
+      )
+      const normalValues = [
+        document.querySelector('[data-view-value="view_edu"]'),
+        document.querySelector('[data-view-value="view_row_score"]'),
+        document.querySelector('[data-field-uid="view_table_a"] [data-view-value="view_table_a"]')
+      ] as HTMLElement[]
+      for (const value of normalValues) {
+        expect(value).not.toBeNull()
+        expect(value.hasAttribute('data-view-value-size')).toBe(false)
+        expect(value.getAttribute('data-size')).toBe('sm')
+      }
+    }
+  })
+
+  // Test intent: layout-phase-b-decisions-2026-11-01.md の S7 の節のつまみ description（inCard／onNameClick）と S7b-2 で決めたこと（list の行の内訳の名前にも同じ関数が効く）に対し、inCard・onNameClick・未指定を同じ名前の関数で描き分けることを固定する（VW-8）。
+  it('VW-8: description を inCard または名前 click で表示する', () => {
+    const descriptionTemplate: SheetTemplate = {
+      ...viewTemplate,
+      sections: viewTemplate.sections.map((section, sectionIndex) => sectionIndex === 1
+        ? {
+          ...section,
+          fields: section.fields.map((field) => {
+            if (field.uid === 'view_skill_points') return { ...field, description: '技能ポイントの説明' }
+            if (field.type !== 'list') return field
+            return {
+              ...field,
+              itemFields: field.itemFields.map((itemField) => itemField.uid === 'view_row_name'
+                ? { ...itemField, description: '技能名の説明' }
+                : itemField)
+            }
+          })
+        }
+        : section)
+    }
+
+    render(
+      <MantineProvider>
+        <TemplateFormRenderer
+          template={descriptionTemplate}
+          values={viewValues}
+          view={{ sectionIndexes: [1], description: 'inCard' }}
+        />
+      </MantineProvider>
+    )
+    expect(document.querySelector('[data-view-description="view_skill_points"]')?.textContent)
+      .toBe('技能ポイントの説明')
+    expect(Array.from(document.querySelectorAll('[data-view-description="view_row_name"]')).map((node) => node.textContent))
+      .toEqual(['技能名の説明', '技能名の説明'])
+
+    cleanup()
+    render(
+      <MantineProvider>
+        <TemplateFormRenderer
+          template={descriptionTemplate}
+          values={viewValues}
+          view={{ sectionIndexes: [1], description: 'onNameClick' }}
+        />
+      </MantineProvider>
+    )
+    const details = document.querySelector('[data-view-description="view_skill_points"]')?.closest('details')
+    const summary = details?.querySelector('summary')
+    expect(details?.hasAttribute('open')).toBe(false)
+    expect(summary).not.toBeNull()
+    fireEvent.click(summary as HTMLElement)
+    expect(details?.hasAttribute('open')).toBe(true)
+    expect(screen.queryAllByRole('button')).toHaveLength(0)
+
+    cleanup()
+    render(
+      <MantineProvider>
+        <TemplateFormRenderer template={descriptionTemplate} values={viewValues} view={{ sectionIndexes: [1] }} />
+      </MantineProvider>
+    )
+    expect(document.querySelector('[data-view-description]')).toBeNull()
+  })
+
+  // Test intent: VW-4 の DOM 不変契約に対し、table の単純な行は view だけで説明を Th に足し、編集経路の Th は文字だけを保つことを固定する（VW-8b）。
+  it('VW-8b: table の単純な行は view だけ説明を Th に描く', () => {
+    const simpleField: SheetField = {
+      id: 'table-simple',
+      uid: 'view_table_simple',
+      label: '単純値',
+      description: '単純値の説明',
+      type: 'scalar',
+      valueType: 'number'
+    }
+    const simpleTableTemplate: SheetTemplate = {
+      ...viewTemplate,
+      sections: viewTemplate.sections.map((section, sectionIndex) => sectionIndex === 2
+        ? { ...section, fields: [...section.fields, simpleField] }
+        : section)
+    }
+    const simpleTableValues = { ...viewValues, view_table_simple: 9 }
+
+    render(
+      <MantineProvider>
+        <TemplateFormRenderer
+          template={simpleTableTemplate}
+          values={simpleTableValues}
+          view={{ sectionIndexes: [2], description: 'inCard' }}
+        />
+      </MantineProvider>
+    )
+    const viewRow = document.querySelector('[data-field-uid="view_table_simple"][data-table-row-mode="columns"]')
+    const viewHeading = viewRow?.querySelector('th')
+    expect(viewHeading?.querySelector('[data-view-description="view_table_simple"]')?.textContent)
+      .toBe('単純値の説明')
+
+    cleanup()
+    render(
+      <MantineProvider>
+        <TemplateFormRenderer template={simpleTableTemplate} values={simpleTableValues} />
+      </MantineProvider>
+    )
+    const editRow = document.querySelector('[data-field-uid="view_table_simple"][data-table-row-mode="columns"]')
+    const editHeading = editRow?.querySelector('th')
+    expect(editHeading?.textContent).toBe(simpleField.label)
+    expect(editHeading?.innerHTML).toBe(simpleField.label)
+    expect(editHeading?.querySelector('[data-view-description]')).toBeNull()
+    expect(editHeading?.querySelector('[data-view-hidden]')).toBeNull()
   })
 })

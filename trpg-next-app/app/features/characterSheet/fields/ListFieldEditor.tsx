@@ -8,7 +8,7 @@ import {
 import { createStableUid } from '../../../lib/stable-uid'
 import styles from '../TemplateFormRenderer.module.css'
 import { ListRowPartsEditor } from './ListRowPartsEditor'
-import { isFiniteNumberInput, isRecord, numberDisplayValue } from './renderer-value'
+import { isFiniteNumberInput, isRecord, numberDisplayValue, visibleListItemFields } from './renderer-value'
 
 export function ListFieldEditor({
   field,
@@ -20,13 +20,7 @@ export function ListFieldEditor({
   onChange?: (fieldUid: string, value: unknown) => void
 }) {
   const rows = Array.isArray(value) ? value : []
-  // roll / 入れ子 list は publish が閉じる（publish.ts:689-694）。relation / tag は publish を通るが、
-  // v1 の行 UI では未対応で、保存境界も input field として拒否するため scalar / track だけを列にする。
-  // computed は evaluated.rows が TFR へ配線されておらず表示値を取得できないため非描画とし、
-  // 値経路を接続する将来スライスで編集不能な評価値として追加する。
-  const visibleItemFields = field.itemFields.filter(
-    (itemField) => itemField.type === 'track' || itemField.type === 'scalar'
-  )
+  const visibleItemFields = visibleListItemFields(field)
   // 実効上限は宣言済み rollable 数によって変わり server が原因付き 422 を返すため、front では共有の物理上限だけを扱う。
   const hasReachedRowLimit = rows.length >= LIST_ROW_LIMIT
   const rowLimitReason = `${LIST_ROW_LIMIT} 行の上限に達しています`

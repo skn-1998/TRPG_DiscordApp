@@ -176,6 +176,8 @@ describe('seed-legacy-coc-template', () => {
       visibility: 'private',
       authorDiscordUserId: 'system',
       sections: LEGACY_COC_TEMPLATE.sections,
+      layouts: [],
+      defaultLayoutId: null,
       tables: LEGACY_COC_TEMPLATE.tables,
       settings: LEGACY_COC_TEMPLATE.settings,
       draftRevision: 1,

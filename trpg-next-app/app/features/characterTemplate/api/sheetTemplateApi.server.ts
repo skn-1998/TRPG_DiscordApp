@@ -5,8 +5,18 @@ import type {
   CharacterSheetTemplateEntity,
   CharacterSheetTemplateSummary,
   CreateSheetTemplateRequest,
+  UpdateSheetTemplateLayoutsRequest,
   UpdateSheetTemplateRequest
 } from '../types/v3'
+
+// Why: 保存応答の layoutReport は作者向け通知で entity と別物。editor の state に混ぜると createEditorSignature が拾い、初回保存直後に autosave が 1 回余分に走るため、表示を足すまではここで分けて捨てる。
+function stripLayoutReport(
+  data: CharacterSheetTemplateEntity & { layoutReport?: unknown }
+): CharacterSheetTemplateEntity {
+  const entity = { ...data }
+  delete entity.layoutReport
+  return entity
+}
 
 export async function getSheetTemplateSummaries(): Promise<CharacterSheetTemplateSummary[]> {
   const response = await apiClient.get<CharacterSheetTemplateSummary[]>('/sheet-templates')
@@ -36,7 +46,7 @@ export async function createSheetTemplate(
   request: CreateSheetTemplateRequest
 ): Promise<CharacterSheetTemplateEntity> {
   const response = await apiClient.post<CharacterSheetTemplateEntity>('/sheet-templates', request)
-  return response.data
+  return stripLayoutReport(response.data)
 }
 
 export async function updateSheetTemplate(
@@ -44,7 +54,19 @@ export async function updateSheetTemplate(
   request: UpdateSheetTemplateRequest
 ): Promise<CharacterSheetTemplateEntity> {
   const response = await apiClient.put<CharacterSheetTemplateEntity>(`/sheet-templates/${templateId}`, request)
-  return response.data
+  return stripLayoutReport(response.data)
+}
+
+// External contract: sheet-templates の controller には ResponseInterceptor が掛からないので、応答は封筒なしの entity と layoutReport で、PUT の下書きの保存と同じ形。
+export async function updateSheetTemplateLayouts(
+  templateId: string,
+  request: UpdateSheetTemplateLayoutsRequest
+): Promise<CharacterSheetTemplateEntity> {
+  const response = await apiClient.patch<CharacterSheetTemplateEntity>(
+    `/sheet-templates/${templateId}/layouts`,
+    request
+  )
+  return stripLayoutReport(response.data)
 }
 
 export async function publishSheetTemplate(templateId: string): Promise<CharacterSheetTemplateEntity> {
@@ -55,13 +77,15 @@ export async function publishSheetTemplate(templateId: string): Promise<Characte
   return response.data
 }
 
-export async function forkSheetTemplate(templateId: string): Promise<CharacterSheetTemplateEntity> {
-  const response = await apiClient.post<CharacterSheetTemplateEntity>(
+export async function forkSheetTemplate(templateId: string): Promise<CharacterSheetTemplateEntity & { pdfRepairCount?: number }> {
+  const response = await apiClient.post<CharacterSheetTemplateEntity & { layoutReport?: { warnings?: Array<{ path?: string }> } }>(
     `/sheet-templates/${templateId}/fork`,
     undefined
   )
-  // ResponseInterceptor は sheet-templates controller に適用されないため、応答は封筒なしの entity。
-  return response.data
+  // The warning is transient navigation state; never include it in editor signatures or persistence.
+  const pdfRepairCount = response.data.layoutReport?.warnings?.filter(warning => warning.path?.endsWith('.base.pdfRevisionId')).length ?? 0
+  const entity = stripLayoutReport(response.data)
+  return pdfRepairCount > 0 ? { ...entity, pdfRepairCount } : entity
 }
 
 export async function deleteSheetTemplate(templateId: string): Promise<unknown> {

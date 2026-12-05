@@ -4,15 +4,18 @@ import { MantineProvider } from '@mantine/core'
 import type { DependencyList } from 'react'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import layoutNormalizationCases from '@trpg/sheet-engine/fixtures/layout-normalization.json'
-import { validatePublishTemplate, validateStandaloneRollNotations } from '@trpg/sheet-engine'
+import { normalizeSheetLayouts, parseSheetLayouts, pruneSheetLayoutRefs, validatePublishTemplate, validateStandaloneRollNotations } from '@trpg/sheet-engine'
 import { GENERIC_NETWORK_ERROR_MESSAGE } from '../../../lib/api-response.util'
-import { saveTemplateDraft } from '../actions'
-import type { CharacterSheetTemplateEntity, LookupTable, SheetField, SheetSection } from '../types/v3'
+import { saveTemplateDraft, saveTemplateLayouts } from '../actions'
+import type { CharacterSheetTemplateEntity, LookupTable, SheetField, SheetSection, SheetTemplate } from '../types/v3'
 import { toSheetTemplate } from '../utils/v3Template'
 import { AUTOSAVE_DEBOUNCE_MS, TemplateEditorV3 } from './TemplateEditorV3'
 
+jest.mock('../../../lib/pdf-layout-actions', () => ({ loadTemplatePdfRevision: jest.fn(), prepareTemplatePdfRevision: jest.fn() }))
+
 jest.mock('../actions', () => ({
-  saveTemplateDraft: jest.fn()
+  saveTemplateDraft: jest.fn(),
+  saveTemplateLayouts: jest.fn()
 }))
 // Test intent: preview 経由で TemplateFormRenderer を推移 import するため、jest が解釈できない CSS Module を差し替える。
 jest.mock('../../characterSheet/TemplateFormRenderer.module.css', () => ({
@@ -36,6 +39,8 @@ const initialTemplate: CharacterSheetTemplateEntity = {
   authorDiscordUserId: 'discord-user-1',
   status: 'draft',
   draftRevision: 1,
+  layouts: [{ id: 'table_play', name: '卓用', base: { pattern: '01' } }],
+  defaultLayoutId: 'table_play',
   sections: [
     {
       id: 'basic',
@@ -51,6 +56,7 @@ const editedTables: LookupTable[] = [{ id: 'luck', rows: [['01', '大成功']] }
 const editedTablesText = JSON.stringify(editedTables, null, 2)
 const reEditedTablesText = JSON.stringify([{ id: 'luck', rows: [['02', '成功']] }], null, 2)
 const mockedSaveTemplateDraft = jest.mocked(saveTemplateDraft)
+const mockedSaveTemplateLayouts = jest.mocked(saveTemplateLayouts)
 const nativeFetch = globalThis.fetch
 
 type LayoutFixtureSection = {
@@ -180,6 +186,19 @@ describe('TemplateEditorV3 autosave', () => {
       'autosave',
       expect.objectContaining({ tables: editedTables })
     )
+  })
+
+  it('entity から編集状態を経た autosave でも layouts と defaultLayoutId を保持する', async () => {
+    renderEditor()
+
+    editTables()
+    await advanceAutosave()
+
+    // Test intent: buildEditorPayload の 2 段正規化がトップレベルの M-1 キーを落とす退行を検出する。
+    expect(mockedSaveTemplateDraft.mock.calls[0]?.[2]).toMatchObject({
+      layouts: initialTemplate.layouts,
+      defaultLayoutId: initialTemplate.defaultLayoutId
+    })
   })
 
   // Test intent: Select は表示ラベルだけを和訳し、保存語彙（value）は英語 enum のままという分離を固定する。
@@ -784,7 +803,7 @@ describe('TemplateEditorV3 validation tabs', () => {
 
     // Test intent: 非 active panel 内の文字列ではなく選択状態を測り、自動切替の欠落を検出する。
     // 既存の検証 14 ケースは keepMounted で panel が DOM に残るためタブ状態に依存せず通る。
-    // 自動切替を検出できるのはこの pin だけ。
+    // 自動切替を検出できるのは、選択状態を測る pin（この it と、シートレイアウト編集から検証する it）だけ。
     fireEvent.click(screen.getByRole('button', { name: '検証' }))
 
     expect(screen.getByRole('tab', { name: '検証結果', selected: true })).toBeTruthy()
@@ -1989,7 +2008,8 @@ describe('TemplateEditorV3 section blocks and pools', () => {
     const clearedBlocksSection = mockedSaveTemplateDraft.mock.calls[2]?.[2].sections[0]
     expect(clearedBlocksSection?.blocks).toBeUndefined()
     expect(JSON.stringify(clearedBlocksSection)).not.toContain('blocks')
-  })
+    // 単独実行で約1.8秒。並行プロセス負荷下で 5 秒超の実測があり、既定の 5000ms では落ちるため延長する
+  }, 15000)
 
   it('number の cap を formula に切り替えて式を保存する', async () => {
     renderEditor(
@@ -2145,5 +2165,1494 @@ describe('TemplateEditorV3 section blocks and pools', () => {
     const savedPool = mockedSaveTemplateDraft.mock.calls[0]?.[2].sections[0]?.pools?.[0]
     expect(savedPool?.scope).toBeUndefined()
     expect(JSON.stringify(savedPool)).not.toContain('scope')
+  })
+})
+
+/**
+ * Test intent: layout-s8-decisions-2026-11-03.md の決定のうち、作業画面のタブと、見せ方の一覧・追加・削除・並べ替え・名前・最初に表示する見せ方の選択・カードの設定・隠す設定・消すときと識別子を変えるときの見せ方の追従・ひな形の状態ごとに見せ方を書けるかに関わる項を固定する。
+ * 下の各 it の 1 行目は、守る項のある節を次の短い名前で書き、layout-contract-2026-09-27.md に同じ規則の行があるときだけ、その契約（C-xx）も書く。
+ * 「決まったこと」= 節「決まったこと（2026-11-03 20:28・オーナーの回答）」
+ * 「Fable が決めたこと」= 節「Fable が決めたこと（確認だけでよい）」
+ * 「指示書を下書きするときに Fable が決めたこと」= 節「S8a の指示書を下書きするときに Fable が決めたこと（2026-11-03）」
+ * 「削除と並べ替えで Fable が決めたこと」= 節「S8b-1 の指示書を下書きするときに Fable が決めたこと（2026-11-04）」
+ * 「削除と並べ替えのレビューで決めたこと」= 節「S8b-1 の検収とレビューで決めたこと（2026-11-04）」
+ * 「名前と最初に表示する見せ方で Fable が決めたこと」= 節「S8b-2 の指示書を下書きするときに Fable が決めたこと（2026-11-04）」
+ * 「カードの設定で Fable が決めたこと」= 節「S8c の指示書を下書きするときに Fable が決めたこと（2026-11-04）」
+ * 「隠す設定で Fable が決めたこと」= 節「S8d-1 の指示書を下書きするときに Fable が決めたこと（2026-11-04）」
+ * 「追従で Fable が決めたこと」= 節「S8d-2 の指示書を下書きするときに Fable が決めたこと（2026-11-04）」
+ * 「公開済みの見せ方で Fable が決めたこと」= 節「S8e の指示書を下書きするときに Fable が決めたこと（2026-11-04）」
+ * 「配線で Fable が決めたこと」= 節「S8e-3 の指示書を下書きするときに Fable が決めたこと（2026-11-04）」
+ */
+describe('TemplateEditorV3 sheet layout tab', () => {
+  const templateWithLayouts: CharacterSheetTemplateEntity = {
+    ...initialTemplate,
+    layouts: [
+      { id: 'zz_table', name: 'わたしの卓用', base: { pattern: '02' } },
+      { id: 'aa_list', name: 'あの一覧', base: { pattern: '01' } }
+    ],
+    defaultLayoutId: 'aa_list'
+  }
+  const templateWithoutLayouts: CharacterSheetTemplateEntity = {
+    ...initialTemplate,
+    layouts: [],
+    defaultLayoutId: null
+  }
+  const templateWithUnknownLayoutKeys: CharacterSheetTemplateEntity = {
+    ...initialTemplate,
+    layouts: [
+      {
+        id: 'table_play',
+        name: '卓用',
+        base: { pattern: '01', futureKnob: 'keep' },
+        sections: { basic: { show: false } },
+        futureKey: { nested: [1] }
+      }
+    ],
+    defaultLayoutId: 'table_play'
+  }
+  // Invariant: 最初に表示する見せ方を末尾に置く。「残りの先頭」「消した位置の前後」「並べ替えでは最初に表示する見せ方が変わらない」を、消す位置と動かす位置の組み合わせで見分けるため。
+  const templateWithThreeLayouts: CharacterSheetTemplateEntity = {
+    ...initialTemplate,
+    layouts: [
+      { id: 'zz_table', name: 'わたしの卓用', base: { pattern: '02' } },
+      { id: 'aa_list', name: 'あの一覧', base: { pattern: '01' } },
+      { id: 'mm_wide', name: 'まんなか', base: { pattern: '02' } }
+    ],
+    defaultLayoutId: 'mm_wide'
+  }
+  // Invariant: 画面で足したときと同じ id と名前にする。先頭を消して足すと、新しい見せ方が消した見せ方の id を使い直す。
+  const templateWithGeneratedIds: CharacterSheetTemplateEntity = {
+    ...initialTemplate,
+    layouts: [
+      { id: 'layout', name: '見せ方 1', base: { pattern: '02' } },
+      { id: 'layout_2', name: '見せ方 2', base: { pattern: '02' } }
+    ],
+    defaultLayoutId: 'layout'
+  }
+  // Invariant: カードの設定を 4 つの形で持つ（既定と違う値・語彙に無い値と、下地と見せ方の未知の鍵・設定無し・カードでない並べ方）。今の値を表示専用画面と同じ読み方で見せることと、変えた設定の鍵だけを書くことを見分けるため。最初に表示する見せ方は先頭でも末尾でもない 3 番目に置く。見せ方の未知の鍵は、server が返す形と同じく schema の鍵（id、name、base、sections、items）の後ろに置く（書き込みの関数が鍵を server と同じ順に並べ直すので、この順は送信の回数に効かない）。
+  const templateWithCardKnobs: CharacterSheetTemplateEntity = {
+    ...initialTemplate,
+    layouts: [
+      { id: 'tuned', name: '調整済み', base: { pattern: '02', columns: 2, valueSize: 'large', description: 'inCard' } },
+      { id: 'odd', name: '語彙の外', base: { pattern: '02', columns: 9, futureKnob: 'keep' }, sections: { basic: { show: false } }, items: { uid_name: { show: false } }, futureKey: 'keep' },
+      { id: 'plain', name: '設定なし', base: { pattern: '02' } },
+      { id: 'table_view', name: '別の並べ方', base: { pattern: '01' } }
+    ],
+    defaultLayoutId: 'plain'
+  }
+  // Invariant: 5 つの見せ方は、項目と未知の鍵・見せ方だけの未知の鍵・まとまりの上書きと未知の鍵（戻した後も上書きのほかの鍵が残ることを見る）・隠したまとまりと項目・カードでない並べ方をそれぞれ持つ。まとまりは、固定の項目 2 つ・行を増やせる欄だけ・項目 0 の 3 つの形で、隠す一覧に出すものと出さないものを見分ける。隠した見せ方は、先頭の見せ方から値を読む実装と見分けるため先頭以外に置く。見せ方の未知の鍵は、server が返す形と同じく schema の鍵（id、name、base、sections、items）の後ろに置く（書き込みの関数が鍵を server と同じ順に並べ直すので、この順は送信の回数に効かない）。
+  const templateWithHideTargets: CharacterSheetTemplateEntity = {
+    ...initialTemplate,
+    sections: [
+      {
+        id: 'basic',
+        label: '基本',
+        fields: [
+          { id: 'name', uid: 'uid_name', label: '名前', type: 'scalar', valueType: 'text' },
+          { id: 'age', uid: 'uid_age', label: '年齢', type: 'scalar', valueType: 'number' }
+        ]
+      },
+      {
+        id: 'gear',
+        label: '持ち物',
+        fields: [
+          {
+            id: 'gear',
+            uid: 'uid_gear',
+            label: '持ち物',
+            type: 'list',
+            itemFields: [{ id: 'name', uid: 'uid_gear_name', label: '品名', type: 'scalar', valueType: 'text' }]
+          }
+        ]
+      },
+      { id: 'empty', label: '空', fields: [] }
+    ],
+    layouts: [
+      { id: 'cards', name: 'カード', base: { pattern: '02' }, items: { uid_age: { futureKnob: 'keep' } }, futureKey: 'keep' },
+      { id: 'loose', name: '未知の鍵', base: { pattern: '02' }, futureKey: 'keep' },
+      { id: 'nested', name: '上書き', base: { pattern: '02' }, sections: { basic: { futureKnob: 'keep' }, gear: { show: false } } },
+      { id: 'hidden', name: '隠した', base: { pattern: '02' }, sections: { basic: { show: false } }, items: { uid_name: { show: false, futureKnob: 'keep' }, uid_age: { show: false } } },
+      { id: 'table', name: '表', base: { pattern: '01' } }
+    ],
+    defaultLayoutId: 'cards'
+  }
+  // Invariant: 2 つの見せ方はどちらもまとまりの上書きと項目の調整を持ち、1 つ目だけがほかのまとまり（skills）の上書きと未知の鍵を持つ（消すときに上書きと調整の両方が消えることと、残る指定と未知の鍵を見分けるため）。ほかのまとまりの上書きは中身を変えておく（ほかのまとまりが使う識別子に変えたとき、どちらの指定が残ったかを見分けるため）。見せ方の未知の鍵は、server が返す形と同じく schema の鍵（id、name、base、sections、items）の後ろに置く（消す操作と識別子を変える操作も鍵を server と同じ順に並べ直すので、この順は送信の回数に効かない）。
+  const templateWithLayoutRefs: CharacterSheetTemplateEntity = {
+    ...initialTemplate,
+    sections: [
+      {
+        id: 'basic',
+        label: '基本',
+        fields: [
+          { id: 'name', uid: 'uid_name', label: '名前', type: 'scalar', valueType: 'text' },
+          { id: 'age', uid: 'uid_age', label: '年齢', type: 'scalar', valueType: 'number' }
+        ]
+      },
+      {
+        id: 'skills',
+        label: '技能',
+        fields: [{ id: 'skill', uid: 'uid_skill', label: '技能値', type: 'scalar', valueType: 'number' }]
+      }
+    ],
+    layouts: [
+      { id: 'first', name: '1 つ目', base: { pattern: '02' }, sections: { basic: { show: false }, skills: { show: false, futureKnob: 'skills' } }, items: { uid_name: { show: false, futureKnob: 'keep' }, uid_age: { show: false } }, futureKey: 'keep' },
+      { id: 'second', name: '2 つ目', base: { pattern: '02' }, sections: { basic: { show: false } }, items: { uid_age: { show: false } } }
+    ],
+    defaultLayoutId: 'first'
+  }
+  const validationErrorTemplate = templateWithSection({
+    id: 'skills',
+    label: '技能',
+    fields: [{ id: 'skill', uid: 'uid_skill', label: '', type: 'scalar', valueType: 'number' }]
+  })
+
+  beforeEach(() => {
+    jest.useFakeTimers()
+  })
+
+  afterEach(() => {
+    cleanup()
+    jest.useRealTimers()
+  })
+
+  // Test prerequisite: 応答の見せ方を server と同じ engine の関数で整え（engine の prepareSheetLayouts と同じ parse → prune → normalize の順。server の保存は、その関数を呼ぶ。validate は通さない）、送信形が違えば応答後の 2 回目の自動保存として観測できるようにする。素通しの mock ではこの差を検出できない。
+  // mockImplementation は clearMocks で消えず、前の it の「前回の応答」を持ち越すので、この describe の it は render の前に毎回呼ぶ（保存を失敗させる it は mockResolvedValue で置き換え、これを呼ばない）。
+  function respondLikeServer(initial: CharacterSheetTemplateEntity) {
+    let before: SheetTemplate = toSheetTemplate(initial)
+    mockedSaveTemplateDraft.mockImplementation(async (_templateId, _intent, payload) => {
+      const parsed = parseSheetLayouts(payload.layouts)
+      if (!parsed.ok) {
+        return { conflict: false, messages: parsed.issues.map((issue) => issue.message), retryable: false }
+      }
+
+      const after = toSheetTemplate(payload)
+      const pruned = pruneSheetLayoutRefs(before, after, parsed.layouts)
+      const layouts = normalizeSheetLayouts(after, pruned.layouts)
+      const template = { ...payload, layouts, draftRevision: payload.draftRevision + 1 }
+      before = toSheetTemplate(template)
+      return { template }
+    })
+  }
+
+  it('初期表示ではテンプレート編集を選び、シートレイアウト編集を選ばない', () => {
+    // Test intent: 「決まったこと」の作業画面のタブ（今のエディタを丸ごと「テンプレート編集」に入れ、「シートレイアウト編集」を足す）に対し、開いた直後は今のエディタのタブが選ばれていることを固定する。
+    respondLikeServer(initialTemplate)
+    renderEditor()
+
+    expect(screen.getByRole('tab', { name: 'テンプレート編集', selected: true })).toBeTruthy()
+    expect(screen.getByRole('tab', { name: 'シートレイアウト編集', selected: false })).toBeTruthy()
+  })
+
+  it('見せ方を宣言順に並べ、既定の見せ方だけに印を出す', () => {
+    // Test intent: 「指示書を下書きするときに Fable が決めたこと」の宣言順・名前・既定表示の対応を固定する。
+    respondLikeServer(templateWithLayouts)
+    renderEditor(templateWithLayouts)
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    const panel = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
+    const cards = [...panel.querySelectorAll<HTMLElement>('[data-layout-id]')]
+    expect(cards.map((card) => card.dataset.layoutId)).toEqual(['zz_table', 'aa_list'])
+    expect((within(cards[0]).getByRole('textbox', { name: '1 番目の見せ方の名前' }) as HTMLInputElement).value).toBe('わたしの卓用')
+    expect((within(cards[1]).getByRole('textbox', { name: '2 番目の見せ方の名前' }) as HTMLInputElement).value).toBe('あの一覧')
+    expect(within(cards[0]).queryByText('最初に表示')).toBeNull()
+    expect(within(cards[1]).getByText('最初に表示')).toBeTruthy()
+  })
+
+  it('カードの並べ方を判定し、扱えない値は注記する', () => {
+    // Test intent: 「指示書を下書きするときに Fable が決めたこと」の並べ方表示と、契約 C-15 の未知語彙の退化を固定する。
+    respondLikeServer(templateWithLayouts)
+    renderEditor(templateWithLayouts)
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    const cards = [
+      ...screen.getByRole('tabpanel', { name: 'シートレイアウト編集' }).querySelectorAll<HTMLElement>('[data-layout-id]')
+    ]
+    expect(within(cards[0]).getByText('並べ方: まとまりごとのカード')).toBeTruthy()
+    expect(
+      within(cards[1]).getByText(
+        'この見せ方の並べ方は、まだこの画面では扱えません（表示専用画面では今の描き方で表示されます）'
+      )
+    ).toBeTruthy()
+  })
+
+  it('見せ方がないときは 0 件の文言を出し、カードを出さない', () => {
+    // Test intent: 「指示書を下書きするときに Fable が決めたこと」の 0 件表示と、契約 C-04 の現行描画への退化を固定する。
+    respondLikeServer(templateWithoutLayouts)
+    renderEditor(templateWithoutLayouts)
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    const panel = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
+    expect(within(panel).getByText('見せ方はまだありません（表示専用画面では今の描き方で表示されます）')).toBeTruthy()
+    expect(panel.querySelector('[data-layout-id]')).toBeNull()
+  })
+
+  it('見せ方があるときは 0 件の文言を出さない', () => {
+    // Test intent: 「指示書を下書きするときに Fable が決めたこと」の 0 件の項に対し、見せ方がある一覧に 0 件の文言を出さないことを、0 件の隣の 1 件で固定する。
+    respondLikeServer(initialTemplate)
+    renderEditor()
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    const panel = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
+    expect(panel.querySelectorAll('[data-layout-id]')).toHaveLength(1)
+    expect(within(panel).queryByText('見せ方はまだありません（表示専用画面では今の描き方で表示されます）')).toBeNull()
+  })
+
+  it('見せ方を追加するたびに一意な id と最初の既定を保存する', async () => {
+    // Test intent: 「指示書を下書きするときに Fable が決めたこと」の追加の項（末尾に足す・名前は「見せ方 N」・0 件から足したものを最初に表示）と、「Fable が決めたこと」の識別子と既定の規則、契約 C-03・C-05 を送信 payload で固定する。
+    respondLikeServer(templateWithoutLayouts)
+    renderEditor(templateWithoutLayouts)
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    fireEvent.click(screen.getByRole('button', { name: '見せ方を追加' }))
+    await advanceAutosave()
+    const firstPayload = mockedSaveTemplateDraft.mock.calls[0]?.[2]
+    expect({ layouts: firstPayload?.layouts, defaultLayoutId: firstPayload?.defaultLayoutId }).toStrictEqual({
+      layouts: [{ id: 'layout', name: '見せ方 1', base: { pattern: '02' } }],
+      defaultLayoutId: 'layout'
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: '見せ方を追加' }))
+    await advanceAutosave()
+    const secondPayload = mockedSaveTemplateDraft.mock.calls[1]?.[2]
+    expect({ layouts: secondPayload?.layouts, defaultLayoutId: secondPayload?.defaultLayoutId }).toStrictEqual({
+      layouts: [
+        { id: 'layout', name: '見せ方 1', base: { pattern: '02' } },
+        { id: 'layout_2', name: '見せ方 2', base: { pattern: '02' } }
+      ],
+      defaultLayoutId: 'layout'
+    })
+  })
+
+  it('見せ方を追加しても既存の見せ方の未知キーを保つ', async () => {
+    // Test intent: 「Fable が決めたこと」の既存保存経路を使う決定と、契約 C-11 の未知キーを落とさない境界を固定する。
+    respondLikeServer(templateWithUnknownLayoutKeys)
+    renderEditor(templateWithUnknownLayoutKeys)
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    fireEvent.click(screen.getByRole('button', { name: '見せ方を追加' }))
+    await advanceAutosave()
+    const payload = mockedSaveTemplateDraft.mock.calls[0]?.[2]
+    expect(payload?.layouts[0]).toStrictEqual({
+      id: 'table_play',
+      name: '卓用',
+      base: { pattern: '01', futureKnob: 'keep' },
+      sections: { basic: { show: false } },
+      futureKey: { nested: [1] }
+    })
+    expect(payload?.layouts).toHaveLength(2)
+    expect(payload?.defaultLayoutId).toBe('table_play')
+  })
+
+  it('最初に表示する見せ方を消すと、残りの先頭が最初に表示する見せ方になる', async () => {
+    // Test intent: 「Fable が決めたこと」の最初に表示する見せ方の規則の「それを消したら残りの先頭になる」と、契約 C-17（既定を消す保存は同じ保存で新しい既定を送る）を、送信 payload で固定する。
+    respondLikeServer(templateWithThreeLayouts)
+    renderEditor(templateWithThreeLayouts)
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    fireEvent.click(screen.getByRole('button', { name: '3 番目の見せ方を削除' }))
+    await advanceAutosave()
+    const payload = mockedSaveTemplateDraft.mock.calls[0]?.[2]
+    expect({ layouts: payload?.layouts, defaultLayoutId: payload?.defaultLayoutId }).toStrictEqual({
+      layouts: [
+        { id: 'zz_table', name: 'わたしの卓用', base: { pattern: '02' } },
+        { id: 'aa_list', name: 'あの一覧', base: { pattern: '01' } }
+      ],
+      defaultLayoutId: 'zz_table'
+    })
+  })
+
+  it('最初に表示しない見せ方を消しても、最初に表示する見せ方は変わらない', async () => {
+    // Test intent: 「削除と並べ替えで Fable が決めたこと」の書き込みの関数の「受け取ったものが配列に残っていればそれ」に対し、最初に表示しない見せ方を消しても、最初に表示する見せ方を先頭へ付け替えないことを送信 payload で固定する。
+    respondLikeServer(templateWithThreeLayouts)
+    renderEditor(templateWithThreeLayouts)
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    fireEvent.click(screen.getByRole('button', { name: '1 番目の見せ方を削除' }))
+    await advanceAutosave()
+    const payload = mockedSaveTemplateDraft.mock.calls[0]?.[2]
+    expect({ layouts: payload?.layouts, defaultLayoutId: payload?.defaultLayoutId }).toStrictEqual({
+      layouts: [
+        { id: 'aa_list', name: 'あの一覧', base: { pattern: '01' } },
+        { id: 'mm_wide', name: 'まんなか', base: { pattern: '02' } }
+      ],
+      defaultLayoutId: 'mm_wide'
+    })
+  })
+
+  it('最後の 1 件を消すと、見せ方は空になり最初に表示する見せ方も無くなる', async () => {
+    // Test intent: 「Fable が決めたこと」の最初に表示する見せ方の規則の「0 件になったら無し」と契約 C-03（空なら null）を送信 payload で、消して 0 件になった一覧に「指示書を下書きするときに Fable が決めたこと」の 0 件の文言が出ることを画面で固定する。
+    respondLikeServer(initialTemplate)
+    renderEditor()
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    fireEvent.click(screen.getByRole('button', { name: '1 番目の見せ方を削除' }))
+    await advanceAutosave()
+    const payload = mockedSaveTemplateDraft.mock.calls[0]?.[2]
+    expect({ layouts: payload?.layouts, defaultLayoutId: payload?.defaultLayoutId }).toStrictEqual({
+      layouts: [],
+      defaultLayoutId: null
+    })
+    const panel = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
+    expect(within(panel).getByText('見せ方はまだありません（表示専用画面では今の描き方で表示されます）')).toBeTruthy()
+    expect(panel.querySelector('[data-layout-id]')).toBeNull()
+  })
+
+  it('上へ・下へで並びだけが変わり、最初に表示する見せ方は変わらない', async () => {
+    // Test intent: 「削除と並べ替えで Fable が決めたこと」の「隣のカードと入れ替える」と、「Fable が決めたこと」の最初に表示する見せ方の規則の「並べ替えでは変わらない」を、送信 payload と一覧の並びで固定する。
+    respondLikeServer(templateWithThreeLayouts)
+    renderEditor(templateWithThreeLayouts)
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    fireEvent.click(screen.getByRole('button', { name: '3 番目の見せ方を上へ' }))
+    await advanceAutosave()
+    const firstPayload = mockedSaveTemplateDraft.mock.calls[0]?.[2]
+    expect({ layouts: firstPayload?.layouts, defaultLayoutId: firstPayload?.defaultLayoutId }).toStrictEqual({
+      layouts: [
+        { id: 'zz_table', name: 'わたしの卓用', base: { pattern: '02' } },
+        { id: 'mm_wide', name: 'まんなか', base: { pattern: '02' } },
+        { id: 'aa_list', name: 'あの一覧', base: { pattern: '01' } }
+      ],
+      defaultLayoutId: 'mm_wide'
+    })
+    const panel = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
+    expect([...panel.querySelectorAll<HTMLElement>('[data-layout-id]')].map((card) => card.dataset.layoutId)).toStrictEqual([
+      'zz_table',
+      'mm_wide',
+      'aa_list'
+    ])
+
+    fireEvent.click(screen.getByRole('button', { name: '1 番目の見せ方を下へ' }))
+    await advanceAutosave()
+    const secondPayload = mockedSaveTemplateDraft.mock.calls[1]?.[2]
+    expect({ layouts: secondPayload?.layouts, defaultLayoutId: secondPayload?.defaultLayoutId }).toStrictEqual({
+      layouts: [
+        { id: 'mm_wide', name: 'まんなか', base: { pattern: '02' } },
+        { id: 'zz_table', name: 'わたしの卓用', base: { pattern: '02' } },
+        { id: 'aa_list', name: 'あの一覧', base: { pattern: '01' } }
+      ],
+      defaultLayoutId: 'mm_wide'
+    })
+  })
+
+  it('先頭の「上へ」と末尾の「下へ」は押せない', () => {
+    // Test intent: 「削除と並べ替えで Fable が決めたこと」の「先頭の「上へ」と末尾の「下へ」は押せない」を、押せるボタンと並べて固定する。
+    respondLikeServer(templateWithThreeLayouts)
+    renderEditor(templateWithThreeLayouts)
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    expect((screen.getByRole('button', { name: '1 番目の見せ方を上へ' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: '3 番目の見せ方を下へ' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: '1 番目の見せ方を下へ' }) as HTMLButtonElement).disabled).toBe(false)
+    expect((screen.getByRole('button', { name: '2 番目の見せ方を上へ' }) as HTMLButtonElement).disabled).toBe(false)
+    expect((screen.getByRole('button', { name: '2 番目の見せ方を下へ' }) as HTMLButtonElement).disabled).toBe(false)
+    expect((screen.getByRole('button', { name: '3 番目の見せ方を上へ' }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('消してから足しても、残っている見せ方と id も名前も重ならない', async () => {
+    // Test intent: 「Fable が決めたこと」の識別子を自動で付ける項と契約 C-05（id は一意）に対し、消して空いた id を新しい見せ方が使い直しても残りと重ならないことと、契約 C-17 の付け替えにより、消した見せ方の id が新しい見せ方を最初に表示する見せ方にしないことを、送信 payload で固定する。足した見せ方の名前が、足した後の件数の「見せ方 2」では残りと重なるので「見せ方 3」になること（「削除と並べ替えのレビューで決めたこと」の名前の付け方）も、同じ payload で固定する。
+    respondLikeServer(templateWithGeneratedIds)
+    renderEditor(templateWithGeneratedIds)
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    fireEvent.click(screen.getByRole('button', { name: '1 番目の見せ方を削除' }))
+    await advanceAutosave()
+    fireEvent.click(screen.getByRole('button', { name: '見せ方を追加' }))
+    await advanceAutosave()
+    const payload = mockedSaveTemplateDraft.mock.calls[1]?.[2]
+    expect({ layouts: payload?.layouts, defaultLayoutId: payload?.defaultLayoutId }).toStrictEqual({
+      layouts: [
+        { id: 'layout_2', name: '見せ方 2', base: { pattern: '02' } },
+        { id: 'layout', name: '見せ方 3', base: { pattern: '02' } }
+      ],
+      defaultLayoutId: 'layout_2'
+    })
+  })
+
+  it('見せ方の名前を変えると、名前だけを変えて未知の鍵を残す', async () => {
+    // Test intent: 「名前と最初に表示する見せ方で Fable が決めたこと」の名前を変える操作（変えるのは名前だけ）と、契約 C-11（未知の鍵を落とさない）を、送信 payload で固定する。
+    respondLikeServer(templateWithUnknownLayoutKeys)
+    renderEditor(templateWithUnknownLayoutKeys)
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    fireEvent.change(screen.getByRole('textbox', { name: '1 番目の見せ方の名前' }), {
+      target: { value: '卓用 改' }
+    })
+    await advanceAutosave()
+    const payload = mockedSaveTemplateDraft.mock.calls[0]?.[2]
+    expect({ layouts: payload?.layouts, defaultLayoutId: payload?.defaultLayoutId }).toStrictEqual({
+      layouts: [
+        {
+          id: 'table_play',
+          name: '卓用 改',
+          base: { pattern: '01', futureKnob: 'keep' },
+          sections: { basic: { show: false } },
+          futureKey: { nested: [1] }
+        }
+      ],
+      defaultLayoutId: 'table_play'
+    })
+  })
+
+  it('見せ方の名前を変えても、ほかの見せ方と最初に表示する見せ方は変わらない', async () => {
+    // Test intent: 「名前と最初に表示する見せ方で Fable が決めたこと」の名前を変える操作（書き込みの関数を通す）に対し、変わるのは入力欄のある見せ方の名前だけで、ほかの見せ方と、「削除と並べ替えで Fable が決めたこと」の書き込みの関数の「受け取ったものが配列に残っていればそれ」による最初に表示する見せ方も変わらないことを、先頭でも末尾でもない見せ方（最初に表示する見せ方は末尾）の名前を変えて、送信 payload で固定する。
+    respondLikeServer(templateWithThreeLayouts)
+    renderEditor(templateWithThreeLayouts)
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    fireEvent.change(screen.getByRole('textbox', { name: '2 番目の見せ方の名前' }), {
+      target: { value: 'あの一覧 改' }
+    })
+    await advanceAutosave()
+    const payload = mockedSaveTemplateDraft.mock.calls[0]?.[2]
+    expect({ layouts: payload?.layouts, defaultLayoutId: payload?.defaultLayoutId }).toStrictEqual({
+      layouts: [
+        { id: 'zz_table', name: 'わたしの卓用', base: { pattern: '02' } },
+        { id: 'aa_list', name: 'あの一覧 改', base: { pattern: '01' } },
+        { id: 'mm_wide', name: 'まんなか', base: { pattern: '02' } }
+      ],
+      defaultLayoutId: 'mm_wide'
+    })
+  })
+
+  it('並べ替えると、カードの要素と名前の入力欄の値がその見せ方と一緒に動く', () => {
+    // Test intent: 「名前と最初に表示する見せ方で Fable が決めたこと」のテストで新しく見るものの項（並べ替えたとき、カードの要素がその見せ方と一緒に動く）を、並べ替えの前に取ったカードの要素と、その中の名前の入力欄の値で固定する。
+    respondLikeServer(templateWithThreeLayouts)
+    renderEditor(templateWithThreeLayouts)
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+    const panel = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
+    const card = panel.querySelector<HTMLElement>('[data-layout-id="mm_wide"]')!
+
+    fireEvent.click(screen.getByRole('button', { name: '3 番目の見せ方を上へ' }))
+
+    expect(card.dataset.layoutId).toBe('mm_wide')
+    expect([...panel.querySelectorAll<HTMLElement>('[data-layout-id]')][1]).toBe(card)
+    expect((within(card).getByRole('textbox', { name: '2 番目の見せ方の名前' }) as HTMLInputElement).value).toBe('まんなか')
+  })
+
+  it('見せ方の名前が空のときは保存せず、何番目の見せ方かを知らせる', async () => {
+    // Test intent: 「名前と最初に表示する見せ方で Fable が決めたこと」の名前のローカルの検査（空の名前を送らずに知らせる）を、送信の回数と保存エラーの文言で固定する。
+    respondLikeServer(initialTemplate)
+    renderEditor()
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    fireEvent.change(screen.getByRole('textbox', { name: '1 番目の見せ方の名前' }), {
+      target: { value: '' }
+    })
+    await advanceAutosave()
+
+    expect(mockedSaveTemplateDraft).not.toHaveBeenCalled()
+    expect(screen.getByText('1 番目の見せ方の名前は必須で、128 文字までです')).toBeTruthy()
+  })
+
+  it('見せ方が 1 件の下書きでは、最初に表示する見せ方の選択を出さない', () => {
+    // Test intent: 「名前と最初に表示する見せ方で Fable が決めたこと」の選択を出す条件（書けるときに 2 件以上あるときだけ）に対し、1 件のときに出さないことを固定する。
+    respondLikeServer(initialTemplate)
+    renderEditor()
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    const panel = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
+    expect(within(panel).queryByRole('combobox', { name: '最初に表示する見せ方' })).toBeNull()
+  })
+
+  it('最初に表示する見せ方の選択肢は、見せ方の宣言順の名前にする', () => {
+    // Test intent: 「名前と最初に表示する見せ方で Fable が決めたこと」の選択の項の「選択肢は宣言順の名前」を、開いた一覧の選択肢の並びで固定する（宣言順が、逆順・id の順・名前の順・最初に表示する見せ方を先にする順のどれとも違う 3 件で見る）。
+    respondLikeServer(templateWithThreeLayouts)
+    renderEditor(templateWithThreeLayouts)
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    fireEvent.click(screen.getByRole('combobox', { name: '最初に表示する見せ方' }))
+
+    expect(screen.getAllByRole('option').map((option) => option.textContent)).toStrictEqual(['わたしの卓用', 'あの一覧', 'まんなか'])
+  })
+
+  it('最初に表示する見せ方を真ん中のものに選んでから消すと、残りの先頭が最初に表示する見せ方になる', async () => {
+    // Test intent: 「名前と最初に表示する見せ方で Fable が決めたこと」の選択（選んだ id を書き込みの関数に渡す）と、テストで新しく見るものの項（真ん中の最初に表示する見せ方を消すと、消した位置の後ろではなく残りの先頭になる）を、契約 C-17 とともに送信 payload で固定する。
+    respondLikeServer(templateWithThreeLayouts)
+    renderEditor(templateWithThreeLayouts)
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    selectOption('最初に表示する見せ方', 'あの一覧')
+    await advanceAutosave()
+    const selectedPayload = mockedSaveTemplateDraft.mock.calls[0]?.[2]
+    expect({ layouts: selectedPayload?.layouts, defaultLayoutId: selectedPayload?.defaultLayoutId }).toStrictEqual({
+      layouts: [
+        { id: 'zz_table', name: 'わたしの卓用', base: { pattern: '02' } },
+        { id: 'aa_list', name: 'あの一覧', base: { pattern: '01' } },
+        { id: 'mm_wide', name: 'まんなか', base: { pattern: '02' } }
+      ],
+      defaultLayoutId: 'aa_list'
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: '2 番目の見せ方を削除' }))
+    await advanceAutosave()
+    const deletedPayload = mockedSaveTemplateDraft.mock.calls[1]?.[2]
+    expect({ layouts: deletedPayload?.layouts, defaultLayoutId: deletedPayload?.defaultLayoutId }).toStrictEqual({
+      layouts: [
+        { id: 'zz_table', name: 'わたしの卓用', base: { pattern: '02' } },
+        { id: 'mm_wide', name: 'まんなか', base: { pattern: '02' } }
+      ],
+      defaultLayoutId: 'zz_table'
+    })
+  })
+
+  it('選んである見せ方をもう一度選んでも、最初に表示する見せ方は変わらない', async () => {
+    // Test intent: 「名前と最初に表示する見せ方で Fable が決めたこと」の「選んだものをもう一度押しても外れない」を、送信の回数と選択の表示で固定する（最初に表示する見せ方が先頭でない形で見る）。
+    respondLikeServer(templateWithLayouts)
+    renderEditor(templateWithLayouts)
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    selectOption('最初に表示する見せ方', 'あの一覧')
+    await advanceAutosave()
+
+    expect(mockedSaveTemplateDraft).not.toHaveBeenCalled()
+    expect((screen.getByRole('combobox', { name: '最初に表示する見せ方' }) as HTMLInputElement).value).toBe('あの一覧')
+  })
+
+  it('カードの設定は、カードの並べ方の見せ方にだけ、表示案の選択肢を表示案の順で出す', () => {
+    // Test intent: 「カードの設定で Fable が決めたこと」の置き場所（並べ方が「まとまりごとのカード」の見せ方にだけ、一段に置く数・値の大きさ・説明の順に出す）と部品の形（選択肢の文字と並びは表示案の原文どおり）を、1 番目のカードの設定の並びと選択肢の文字の並びと、カードでない 4 番目のカードに設定が無いことで固定する。
+    respondLikeServer(templateWithCardKnobs)
+    renderEditor(templateWithCardKnobs)
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    const panel = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
+    const optionLabels = (groupName: string) => within(within(panel).getByRole('radiogroup', { name: groupName })).getAllByRole('radio').map((radio) => (radio as HTMLInputElement).labels?.[0]?.textContent)
+    expect(within(panel).getAllByRole('radiogroup').slice(0, 3).map((group) => group.getAttribute('aria-label'))).toStrictEqual(['1 番目の見せ方の一段に置く数', '1 番目の見せ方の値の大きさ', '1 番目の見せ方の説明'])
+    expect(optionLabels('1 番目の見せ方の一段に置く数')).toStrictEqual(['2つ', '3つ', '4つ'])
+    expect(optionLabels('1 番目の見せ方の値の大きさ')).toStrictEqual(['標準', '大きめ'])
+    expect(optionLabels('1 番目の見せ方の説明')).toStrictEqual(['カードに出す', '名前を押すと表示'])
+    expect(within(panel).queryByRole('radiogroup', { name: '4 番目の見せ方の一段に置く数' })).toBeNull()
+    expect(within(panel).queryByRole('radiogroup', { name: '4 番目の見せ方の値の大きさ' })).toBeNull()
+    expect(within(panel).queryByRole('radiogroup', { name: '4 番目の見せ方の説明' })).toBeNull()
+  })
+
+  it('カードの設定は、保存した値を選んだ形で見せ、設定が無いものと語彙に無いものは既定を見せる', () => {
+    // Test intent: 「カードの設定で Fable が決めたこと」の今の値の見せ方（表示専用画面と同じ engine の読み方で、設定が無いものと語彙に無い保存値は既定）と、契約 C-15（語彙に無い値は拒まず既定へ）の作業画面での見え方を、既定と違う値・語彙に無い値と未知の鍵・設定無しの 3 つのカードで選ばれている選択肢により固定する。
+    respondLikeServer(templateWithCardKnobs)
+    renderEditor(templateWithCardKnobs)
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    const panel = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
+    const isChecked = (groupName: string, optionName: string) => (within(within(panel).getByRole('radiogroup', { name: groupName })).getByRole('radio', { name: optionName }) as HTMLInputElement).checked
+    expect(isChecked('1 番目の見せ方の一段に置く数', '2つ')).toBe(true)
+    expect(isChecked('1 番目の見せ方の値の大きさ', '大きめ')).toBe(true)
+    expect(isChecked('1 番目の見せ方の説明', 'カードに出す')).toBe(true)
+    // 既定（3つ・標準・名前を押すと表示）は engine の CARDS_KNOB_DEFAULTS（sheet-layout/patterns.ts）。
+    expect(isChecked('2 番目の見せ方の一段に置く数', '3つ')).toBe(true)
+    expect(isChecked('2 番目の見せ方の値の大きさ', '標準')).toBe(true)
+    expect(isChecked('2 番目の見せ方の説明', '名前を押すと表示')).toBe(true)
+    expect(isChecked('3 番目の見せ方の一段に置く数', '3つ')).toBe(true)
+    expect(isChecked('3 番目の見せ方の値の大きさ', '標準')).toBe(true)
+    expect(isChecked('3 番目の見せ方の説明', '名前を押すと表示')).toBe(true)
+  })
+
+  it('カードの設定を変えると、その見せ方の下地に変えた設定の鍵だけを足し、ほかの見せ方は変えない', async () => {
+    // Test intent: 「カードの設定で Fable が決めたこと」の書き方（変えた設定の鍵 1 つだけを書き、触っていない設定の鍵は足さない。一段に置く数は数値のまま）と契約 C-11 を、設定が無い 3 番目の見せ方の一段に置く数を「4つ」にした送信 payload で固定する。下地の鍵の順を server の並べ直しと同じにしていること（応答の後に自動保存を繰り返さない）も、送信の回数で固定する。
+    respondLikeServer(templateWithCardKnobs)
+    renderEditor(templateWithCardKnobs)
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: '3 番目の見せ方の一段に置く数' })).getByRole('radio', { name: '4つ' }))
+    await advanceAutosave()
+    await advanceAutosave(AUTOSAVE_DEBOUNCE_MS * 2)
+    expect(mockedSaveTemplateDraft).toHaveBeenCalledTimes(1)
+    const payload = mockedSaveTemplateDraft.mock.calls[0]?.[2]
+    expect({ layouts: payload?.layouts, defaultLayoutId: payload?.defaultLayoutId }).toStrictEqual({
+      layouts: [
+        { id: 'tuned', name: '調整済み', base: { pattern: '02', columns: 2, valueSize: 'large', description: 'inCard' } },
+        { id: 'odd', name: '語彙の外', base: { pattern: '02', columns: 9, futureKnob: 'keep' }, sections: { basic: { show: false } }, items: { uid_name: { show: false } }, futureKey: 'keep' },
+        { id: 'plain', name: '設定なし', base: { pattern: '02', columns: 4 } },
+        { id: 'table_view', name: '別の並べ方', base: { pattern: '01' } }
+      ],
+      defaultLayoutId: 'plain'
+    })
+  })
+
+  it('カードの設定は、語彙に無い保存値と未知の鍵を残したまま、ほかの設定を書き足す', async () => {
+    // Test intent: 「カードの設定で Fable が決めたこと」の書き方（下地のほかの鍵 = 並べ方・語彙に無い値・未知の鍵と、見せ方のほかの鍵を元のまま残す）と契約 C-11・C-15 を、語彙に無い一段に置く数と、下地と見せ方の未知の鍵を持つ 2 番目の見せ方の値の大きさと説明を変えた送信 payload で固定する（最初に表示する見せ方は変わらない。値の大きさと説明は、既定と同じ値を書く it と合わせて設定ごとに 2 つの値を選ぶので、ここで選ぶ値は既定と違う値のままにする）。
+    respondLikeServer(templateWithCardKnobs)
+    renderEditor(templateWithCardKnobs)
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: '2 番目の見せ方の値の大きさ' })).getByRole('radio', { name: '大きめ' }))
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: '2 番目の見せ方の説明' })).getByRole('radio', { name: 'カードに出す' }))
+    await advanceAutosave()
+    const payload = mockedSaveTemplateDraft.mock.calls[0]?.[2]
+    expect({ layouts: payload?.layouts, defaultLayoutId: payload?.defaultLayoutId }).toStrictEqual({
+      layouts: [
+        { id: 'tuned', name: '調整済み', base: { pattern: '02', columns: 2, valueSize: 'large', description: 'inCard' } },
+        { id: 'odd', name: '語彙の外', base: { pattern: '02', columns: 9, futureKnob: 'keep', valueSize: 'large', description: 'inCard' }, sections: { basic: { show: false } }, items: { uid_name: { show: false } }, futureKey: 'keep' },
+        { id: 'plain', name: '設定なし', base: { pattern: '02' } },
+        { id: 'table_view', name: '別の並べ方', base: { pattern: '01' } }
+      ],
+      defaultLayoutId: 'plain'
+    })
+  })
+
+  it('カードの設定で既定と同じ値を選んでも、鍵を消さずにその値を書く', async () => {
+    // Test intent: 「カードの設定で Fable が決めたこと」の「既定と同じ値を選んだときも、その値を書く（鍵を消さない）」を、既定と違う値を持つ 1 番目の見せ方の設定 3 つをそれぞれ既定の値（「3つ」「標準」「名前を押すと表示」）にした送信 payload で、設定ごとに固定する（ほかの見せ方と、最初に表示する見せ方は変わらない）。値の大きさと説明は、語彙に無い保存値と未知の鍵を残す it が既定と違う値を選ぶので、合わせると設定ごとに 2 つの値を選び、選んだ値をそのまま書くことも見る。
+    respondLikeServer(templateWithCardKnobs)
+    renderEditor(templateWithCardKnobs)
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: '1 番目の見せ方の一段に置く数' })).getByRole('radio', { name: '3つ' }))
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: '1 番目の見せ方の値の大きさ' })).getByRole('radio', { name: '標準' }))
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: '1 番目の見せ方の説明' })).getByRole('radio', { name: '名前を押すと表示' }))
+    await advanceAutosave()
+    const payload = mockedSaveTemplateDraft.mock.calls[0]?.[2]
+    expect({ layouts: payload?.layouts, defaultLayoutId: payload?.defaultLayoutId }).toStrictEqual({
+      layouts: [
+        { id: 'tuned', name: '調整済み', base: { pattern: '02', columns: 3, valueSize: 'normal', description: 'onNameClick' } },
+        { id: 'odd', name: '語彙の外', base: { pattern: '02', columns: 9, futureKnob: 'keep' }, sections: { basic: { show: false } }, items: { uid_name: { show: false } }, futureKey: 'keep' },
+        { id: 'plain', name: '設定なし', base: { pattern: '02' } },
+        { id: 'table_view', name: '別の並べ方', base: { pattern: '01' } }
+      ],
+      defaultLayoutId: 'plain'
+    })
+  })
+
+  it.each(['draft', 'published'] as const)('カードの設定は、%s では選べる状態で出す', (status) => {
+    // Test intent: 「カードの設定で Fable が決めたこと」の読むだけのときの項（同じ部品を選べない状態で出す）と「公開済みの見せ方で Fable が決めたこと」（見せ方を書けるのは下書きと公開済み = 契約 C-37）に対し、書けるときは同じ部品を選べる状態で出すことを、1 番目のカードの設定の選択肢がすべて選べることで固定する（この spec の fireEvent.click は選べない選択肢を押しても変更を届けるので、押して保存する it ではこの違いを見分けない）。
+    const template = { ...templateWithCardKnobs, status }
+    respondLikeServer(template)
+    renderEditor(template)
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    const panel = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
+    expect(within(within(panel).getByRole('radiogroup', { name: '1 番目の見せ方の一段に置く数' })).getAllByRole('radio').map((radio) => (radio as HTMLInputElement).disabled)).toStrictEqual([false, false, false])
+    expect(within(within(panel).getByRole('radiogroup', { name: '1 番目の見せ方の値の大きさ' })).getAllByRole('radio').map((radio) => (radio as HTMLInputElement).disabled)).toStrictEqual([false, false])
+    expect(within(within(panel).getByRole('radiogroup', { name: '1 番目の見せ方の説明' })).getAllByRole('radio').map((radio) => (radio as HTMLInputElement).disabled)).toStrictEqual([false, false])
+  })
+
+  it('隠す一覧は、カードの見せ方で、項目のあるまとまりと固定の項目にだけ出し、行を増やせる欄の位置には注記を出す', () => {
+    // Test intent: 「隠す設定で Fable が決めたこと」の置き場所と出さない対象、および契約 C-44 を、カードの見せ方の宣言順の一覧・カードでない見せ方の不在・欄の位置の注記で固定する。
+    respondLikeServer(templateWithHideTargets)
+    renderEditor(templateWithHideTargets)
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    const panel = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
+    expect(within(panel).getAllByRole('checkbox', { name: /^1 番目の見せ方の/ }).map((checkbox) => checkbox.getAttribute('aria-label'))).toStrictEqual([
+      '1 番目の見せ方の 1 番目のまとまり（基本）を隠す',
+      '1 番目の見せ方の 1 番目のまとまりの 1 番目の項目（名前）を隠す',
+      '1 番目の見せ方の 1 番目のまとまりの 2 番目の項目（年齢）を隠す',
+      '1 番目の見せ方の 2 番目のまとまり（持ち物）を隠す'
+    ])
+    expect(within(panel).queryAllByRole('checkbox', { name: /^5 番目の見せ方の/ })).toHaveLength(0)
+    expect(within(panel).getAllByText('行を増やせる欄は隠せません')).toHaveLength(4)
+  })
+
+  it('隠す一覧の読み上げの名前は checkbox を出さないまとまりと項目も数えた位置で呼び、空白だけの表示名は画面の文字と読み上げの名前で識別子にする', () => {
+    // Test intent: 「隠す設定で Fable が決めたこと」の画面の文字と読み上げの名前の項（M と K は checkbox を出さないまとまりと項目も数えた宣言順の位置・表示名は空白だけならその id）を、項目が 0 のまとまりの後ろにある表示名が空白だけのまとまりと、行を増やせる欄の後ろにある表示名が空白だけの固定の項目の、読み上げの名前と画面の文字で固定する。
+    const template: CharacterSheetTemplateEntity = {
+      ...initialTemplate,
+      sections: [
+        { id: 'empty', label: '空', fields: [] },
+        {
+          id: 'gear',
+          label: '  ',
+          fields: [
+            {
+              id: 'gear',
+              uid: 'uid_gear',
+              label: '持ち物',
+              type: 'list',
+              itemFields: [{ id: 'name', uid: 'uid_gear_name', label: '品名', type: 'scalar', valueType: 'text' }]
+            },
+            { id: 'weight', uid: 'uid_weight', label: '  ', type: 'scalar', valueType: 'number' }
+          ]
+        }
+      ],
+      layouts: [{ id: 'cards', name: 'カード', base: { pattern: '02' } }],
+      defaultLayoutId: 'cards'
+    }
+    respondLikeServer(template)
+    renderEditor(template)
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    const panel = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
+    expect(within(panel).getAllByRole('checkbox', { name: /^1 番目の見せ方の/ }).map((checkbox) => checkbox.getAttribute('aria-label'))).toStrictEqual([
+      '1 番目の見せ方の 2 番目のまとまり（gear）を隠す',
+      '1 番目の見せ方の 2 番目のまとまりの 2 番目の項目（weight）を隠す'
+    ])
+    expect(within(panel).getByText('gear')).toBeTruthy()
+    expect(within(panel).getByText('weight')).toBeTruthy()
+  })
+
+  it('隠す一覧は、その見せ方の今の指定を選んだ形で見せる', () => {
+    // Test intent: 「隠す設定で Fable が決めたこと」の今の値の読み方を、指定なし・まとまりだけ隠した形・まとまりと項目を隠した形の checked で固定する。
+    respondLikeServer(templateWithHideTargets)
+    renderEditor(templateWithHideTargets)
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    const panel = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
+    const checked = (...names: string[]) => names.map((name) => (within(panel).getByRole('checkbox', { name }) as HTMLInputElement).checked)
+    expect(checked(
+      '1 番目の見せ方の 1 番目のまとまり（基本）を隠す',
+      '1 番目の見せ方の 1 番目のまとまりの 1 番目の項目（名前）を隠す',
+      '1 番目の見せ方の 1 番目のまとまりの 2 番目の項目（年齢）を隠す',
+      '1 番目の見せ方の 2 番目のまとまり（持ち物）を隠す'
+    )).toStrictEqual([false, false, false, false])
+    expect(checked(
+      '3 番目の見せ方の 1 番目のまとまり（基本）を隠す',
+      '3 番目の見せ方の 1 番目のまとまりの 1 番目の項目（名前）を隠す',
+      '3 番目の見せ方の 1 番目のまとまりの 2 番目の項目（年齢）を隠す',
+      '3 番目の見せ方の 2 番目のまとまり（持ち物）を隠す'
+    )).toStrictEqual([false, false, false, true])
+    expect(checked(
+      '4 番目の見せ方の 1 番目のまとまり（基本）を隠す',
+      '4 番目の見せ方の 1 番目のまとまりの 1 番目の項目（名前）を隠す',
+      '4 番目の見せ方の 1 番目のまとまりの 2 番目の項目（年齢）を隠す',
+      '4 番目の見せ方の 2 番目のまとまり（持ち物）を隠す'
+    )).toStrictEqual([true, true, true, false])
+  })
+
+  it('隠すと、その見せ方の指定に show: false を書き、ほかの指定と未知の鍵を残して 1 回だけ保存する', async () => {
+    // Test intent: 「隠す設定で Fable が決めたこと」の隠す書き方と契約 C-11 を、まとまり・項目・未知の鍵を持つ複数の見せ方の送信 payload で固定する。隠す操作は sections・items・show を既存の鍵の後ろに足すので、書き込みの関数が鍵を server と同じ順に並べ直すこと（同じ節の整える関数の項）も送信の回数で固定する（toStrictEqual は鍵の順を見ない）。
+    respondLikeServer(templateWithHideTargets)
+    renderEditor(templateWithHideTargets)
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    const panel = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
+    for (const name of [
+      '1 番目の見せ方の 1 番目のまとまり（基本）を隠す',
+      '1 番目の見せ方の 1 番目のまとまりの 2 番目の項目（年齢）を隠す',
+      '2 番目の見せ方の 1 番目のまとまりの 1 番目の項目（名前）を隠す',
+      '3 番目の見せ方の 1 番目のまとまり（基本）を隠す'
+    ]) {
+      fireEvent.click(within(panel).getByRole('checkbox', { name }))
+    }
+    await advanceAutosave()
+    await advanceAutosave(AUTOSAVE_DEBOUNCE_MS * 2)
+
+    expect(mockedSaveTemplateDraft).toHaveBeenCalledTimes(1)
+    const payload = mockedSaveTemplateDraft.mock.calls[0]?.[2]
+    expect({ layouts: payload?.layouts, defaultLayoutId: payload?.defaultLayoutId }).toStrictEqual({
+      layouts: [
+        { id: 'cards', name: 'カード', base: { pattern: '02' }, sections: { basic: { show: false } }, items: { uid_age: { show: false, futureKnob: 'keep' } }, futureKey: 'keep' },
+        { id: 'loose', name: '未知の鍵', base: { pattern: '02' }, items: { uid_name: { show: false } }, futureKey: 'keep' },
+        { id: 'nested', name: '上書き', base: { pattern: '02' }, sections: { basic: { show: false, futureKnob: 'keep' }, gear: { show: false } } },
+        { id: 'hidden', name: '隠した', base: { pattern: '02' }, sections: { basic: { show: false } }, items: { uid_name: { show: false, futureKnob: 'keep' }, uid_age: { show: false } } },
+        { id: 'table', name: '表', base: { pattern: '01' } }
+      ],
+      defaultLayoutId: 'cards'
+    })
+  })
+
+  it('戻すと、その指定の show を消し、空になった指定の鍵も残さずに 1 回だけ保存する', async () => {
+    // Test intent: 「隠す設定で Fable が決めたこと」の戻す書き方と契約 C-41・C-43 を、show: true と空の指定が整形後の送信 payload に残らないことと送信回数で固定する。3 番目の見せ方の、未知の鍵だけを持つ基本の上書きを隠してから戻し、まとまりの上書きのほかの鍵が戻した後も残ること（契約 C-11）も見る（3 番目の見せ方の期待値は fixture のまま）。
+    respondLikeServer(templateWithHideTargets)
+    renderEditor(templateWithHideTargets)
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    const panel = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
+    fireEvent.click(within(panel).getByRole('checkbox', { name: '3 番目の見せ方の 1 番目のまとまり（基本）を隠す' }))
+    fireEvent.click(within(panel).getByRole('checkbox', { name: '3 番目の見せ方の 1 番目のまとまり（基本）を隠す' }))
+    fireEvent.click(within(panel).getByRole('checkbox', { name: '4 番目の見せ方の 1 番目のまとまり（基本）を隠す' }))
+    fireEvent.click(within(panel).getByRole('checkbox', { name: '4 番目の見せ方の 1 番目のまとまりの 1 番目の項目（名前）を隠す' }))
+    await advanceAutosave()
+    await advanceAutosave(AUTOSAVE_DEBOUNCE_MS * 2)
+
+    expect(mockedSaveTemplateDraft).toHaveBeenCalledTimes(1)
+    const payload = mockedSaveTemplateDraft.mock.calls[0]?.[2]
+    expect({ layouts: payload?.layouts, defaultLayoutId: payload?.defaultLayoutId }).toStrictEqual({
+      layouts: [
+        { id: 'cards', name: 'カード', base: { pattern: '02' }, items: { uid_age: { futureKnob: 'keep' } }, futureKey: 'keep' },
+        { id: 'loose', name: '未知の鍵', base: { pattern: '02' }, futureKey: 'keep' },
+        { id: 'nested', name: '上書き', base: { pattern: '02' }, sections: { basic: { futureKnob: 'keep' }, gear: { show: false } } },
+        { id: 'hidden', name: '隠した', base: { pattern: '02' }, items: { uid_name: { futureKnob: 'keep' }, uid_age: { show: false } } },
+        { id: 'table', name: '表', base: { pattern: '01' } }
+      ],
+      defaultLayoutId: 'cards'
+    })
+  })
+
+  it.each(['draft', 'published'] as const)('隠す一覧は、%s では選べる状態で出す', (status) => {
+    // Test intent: 「隠す設定で Fable が決めたこと」の今の値の項（読むだけのときは同じ部品を選べない状態で出す）と「公開済みの見せ方で Fable が決めたこと」（見せ方を書けるのは下書きと公開済み = 契約 C-37）に対し、書けるときは同じ部品を選べる状態で出すことと、隠したまとまりの中の項目も押せるままにする項を、1 番目の見せ方の checkbox と、まとまりを隠した 4 番目の見せ方の項目の checkbox がすべて選べることで固定する（この spec の fireEvent.click は選べない checkbox を押しても変更を届けるので、押して保存する it ではこの違いを見分けない）。
+    const template = { ...templateWithHideTargets, status }
+    respondLikeServer(template)
+    renderEditor(template)
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    const panel = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
+    expect(within(panel).getAllByRole('checkbox', { name: /^1 番目の見せ方の/ }).map((checkbox) => (checkbox as HTMLInputElement).disabled)).toStrictEqual([false, false, false, false])
+    expect(['4 番目の見せ方の 1 番目のまとまりの 1 番目の項目（名前）を隠す', '4 番目の見せ方の 1 番目のまとまりの 2 番目の項目（年齢）を隠す'].map((name) => (within(panel).getByRole('checkbox', { name }) as HTMLInputElement).disabled)).toStrictEqual([false, false])
+  })
+
+  it('整えられない見せ方があっても、名前を変える操作は落とさない', async () => {
+    // Test intent: 「隠す設定で Fable が決めたこと」の parse に通らない見せ方を整えずに渡す例外を、名前と元の指定を持つ送信 payload で固定する（応答は parse に通らず保存のエラーになるので、送信の回数は見ない）。
+    const template: CharacterSheetTemplateEntity = { ...initialTemplate, layouts: [{ id: 'broken', name: '崩れた', base: { pattern: '02' }, sections: { constructor: { show: false } } }], defaultLayoutId: 'broken' }
+    respondLikeServer(template)
+    renderEditor(template)
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    const panel = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
+    fireEvent.change(within(panel).getByRole('textbox', { name: '1 番目の見せ方の名前' }), { target: { value: '直した' } })
+    await advanceAutosave()
+
+    const payload = mockedSaveTemplateDraft.mock.calls[0]?.[2]
+    // Why: まとまりの id に `constructor` を使った指定は、toStrictEqual の型の比較（両側の `constructor` が同じ値か）が別々の object で必ず外れる。値と鍵の順を JSON の文字列で比べる。
+    expect(JSON.stringify({ layouts: payload?.layouts, defaultLayoutId: payload?.defaultLayoutId })).toBe(
+      JSON.stringify({
+        layouts: [{ id: 'broken', name: '直した', base: { pattern: '02' }, sections: { constructor: { show: false } } }],
+        defaultLayoutId: 'broken'
+      })
+    )
+  })
+
+  it('同じ id のまとまりが 2 つあると、片方を隠すと両方が隠した形で見える', async () => {
+    // Test intent: 「隠す設定で Fable が決めたこと」と契約 C-06 のまとまりは id で指す規則を、同じ id の 2 つの checked と 1 つの指定を持つ送信 payload で固定する。
+    const template: CharacterSheetTemplateEntity = {
+      ...initialTemplate,
+      sections: [
+        { id: 'basic', label: '基本', fields: [{ id: 'name', uid: 'uid_name', label: '名前', type: 'scalar', valueType: 'text' }] },
+        { id: 'basic', label: '基本の写し', fields: [{ id: 'note', uid: 'uid_note', label: 'メモ', type: 'scalar', valueType: 'text' }] }
+      ],
+      layouts: [{ id: 'cards', name: 'カード', base: { pattern: '02' } }],
+      defaultLayoutId: 'cards'
+    }
+    respondLikeServer(template)
+    renderEditor(template)
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    const panel = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
+    fireEvent.click(within(panel).getByRole('checkbox', { name: '1 番目の見せ方の 1 番目のまとまり（基本）を隠す' }))
+    expect([
+      '1 番目の見せ方の 1 番目のまとまり（基本）を隠す',
+      '1 番目の見せ方の 2 番目のまとまり（基本の写し）を隠す'
+    ].map((name) => (within(panel).getByRole('checkbox', { name }) as HTMLInputElement).checked)).toStrictEqual([true, true])
+    await advanceAutosave()
+    await advanceAutosave(AUTOSAVE_DEBOUNCE_MS * 2)
+
+    expect(mockedSaveTemplateDraft).toHaveBeenCalledTimes(1)
+    const payload = mockedSaveTemplateDraft.mock.calls[0]?.[2]
+    expect(payload?.layouts).toStrictEqual([
+      { id: 'cards', name: 'カード', base: { pattern: '02' }, sections: { basic: { show: false } } }
+    ])
+  })
+
+  it('保存の前に足して隠したまとまりを消すと、そのまとまりと項目の指定を残さずに 1 回だけ保存する', async () => {
+    // Test intent: 「追従で Fable が決めたこと」の消す操作と契約 C-30 を、保存前に足したまとまりと項目の指定も直前の画面の状態を前にして除く送信 payload と送信回数で固定する。開いたときからある基本も隠して、その指定を残す（足したまとまりを消すと、ほかに変えたものが無ければ画面の状態が開いたときと同じ形に戻り、署名が保存済みと同じなので自動保存が走らない）。足したまとまりは項目を持つ基本の後ろにあるので、項目の読み上げの名前の位置（2 番目のまとまりの 1 番目の項目）が、まとまりをまたいだ通し番号でなくまとまりの中の位置であること（「隠す設定で Fable が決めたこと」）もこの手順で見る。
+    const template: CharacterSheetTemplateEntity = { ...initialTemplate, layouts: [{ id: 'cards', name: 'カード', base: { pattern: '02' } }], defaultLayoutId: 'cards' }
+    respondLikeServer(template)
+    renderEditor(template)
+
+    const templatePanel = screen.getByRole('tabpanel', { name: 'テンプレート編集' })
+    fireEvent.change(within(templatePanel).getByRole('textbox', { name: 'セクション追加' }), { target: { value: 'extra' } })
+    fireEvent.click(within(templatePanel).getByRole('button', { name: '追加' }))
+    fireEvent.change(within(templatePanel).getByRole('textbox', { name: 'フィールド名' }), { target: { value: '追加の項目' } })
+    fireEvent.click(within(templatePanel).getByRole('button', { name: 'フィールド追加' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    const layoutPanel = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
+    fireEvent.click(within(layoutPanel).getByRole('checkbox', { name: '1 番目の見せ方の 1 番目のまとまり（基本）を隠す' }))
+    fireEvent.click(within(layoutPanel).getByRole('checkbox', { name: '1 番目の見せ方の 2 番目のまとまり（extra）を隠す' }))
+    fireEvent.click(within(layoutPanel).getByRole('checkbox', { name: '1 番目の見せ方の 2 番目のまとまりの 1 番目の項目（追加の項目）を隠す' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'テンプレート編集' }))
+
+    const updatedTemplatePanel = screen.getByRole('tabpanel', { name: 'テンプレート編集' })
+    // NOTE: テンプレート編集の「削除」ボタンは、どれも読み上げの名前が「削除」だけで、どのまとまりや項目のものかを名前で見分けられない（見分ける名前は本番に足さない =「追従で Fable が決めたこと」）。まとまりの「削除」は「セクション id」の入力欄と同じ Group、項目の「削除」は「識別子 / 型」の文字と同じ Paper の中で引くので、テンプレート編集の組み方を変えたらこの問い合わせも直す。
+    fireEvent.click(within(within(updatedTemplatePanel).getByRole('textbox', { name: 'セクション id' }).closest('.mantine-Group-root') as HTMLElement).getByRole('button', { name: '削除' }))
+    await advanceAutosave()
+    await advanceAutosave(AUTOSAVE_DEBOUNCE_MS * 2)
+
+    expect(mockedSaveTemplateDraft).toHaveBeenCalledTimes(1)
+    const payload = mockedSaveTemplateDraft.mock.calls[0]?.[2]
+    expect({ layouts: payload?.layouts, defaultLayoutId: payload?.defaultLayoutId }).toStrictEqual({
+      layouts: [{ id: 'cards', name: 'カード', base: { pattern: '02' }, sections: { basic: { show: false } } }],
+      defaultLayoutId: 'cards'
+    })
+  })
+
+  it('保存の前に足して隠した項目を消すと、その項目の指定を残さずに 1 回だけ保存する', async () => {
+    // Test intent: 「追従で Fable が決めたこと」の消す操作と契約 C-30 を、項目を消す操作でも保存前に足した項目の指定を直前の画面の状態を前にして除く送信 payload と送信回数で固定する。開いたときからある基本も隠して、その指定を残す（足した項目を消すと、ほかに変えたものが無ければ画面の状態が開いたときと同じ形に戻り、署名が保存済みと同じなので自動保存が走らない）。
+    const template: CharacterSheetTemplateEntity = { ...initialTemplate, layouts: [{ id: 'cards', name: 'カード', base: { pattern: '02' } }], defaultLayoutId: 'cards' }
+    respondLikeServer(template)
+    renderEditor(template)
+
+    const templatePanel = screen.getByRole('tabpanel', { name: 'テンプレート編集' })
+    fireEvent.change(within(templatePanel).getByRole('textbox', { name: 'フィールド名' }), { target: { value: 'extra' } })
+    fireEvent.click(within(templatePanel).getByRole('button', { name: 'フィールド追加' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    const layoutPanel = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
+    fireEvent.click(within(layoutPanel).getByRole('checkbox', { name: '1 番目の見せ方の 1 番目のまとまり（基本）を隠す' }))
+    fireEvent.click(within(layoutPanel).getByRole('checkbox', { name: '1 番目の見せ方の 1 番目のまとまりの 2 番目の項目（extra）を隠す' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'テンプレート編集' }))
+
+    const updatedTemplatePanel = screen.getByRole('tabpanel', { name: 'テンプレート編集' })
+    fireEvent.click(within(within(updatedTemplatePanel).getByText('extra / scalar').closest('.mantine-Paper-root') as HTMLElement).getByRole('button', { name: '削除' }))
+    await advanceAutosave()
+    await advanceAutosave(AUTOSAVE_DEBOUNCE_MS * 2)
+
+    expect(mockedSaveTemplateDraft).toHaveBeenCalledTimes(1)
+    const payload = mockedSaveTemplateDraft.mock.calls[0]?.[2]
+    expect({ layouts: payload?.layouts, defaultLayoutId: payload?.defaultLayoutId }).toStrictEqual({
+      layouts: [{ id: 'cards', name: 'カード', base: { pattern: '02' }, sections: { basic: { show: false } } }],
+      defaultLayoutId: 'cards'
+    })
+  })
+
+  it('項目を消すと、すべての見せ方からその項目の指定だけを消し、ほかの指定と未知の鍵を残して 1 回だけ保存する', async () => {
+    // Test intent: 「追従で Fable が決めたこと」の消す操作と契約 C-30・C-11 を、消した項目だけをすべての見せ方から除き、ほかの指定と未知の鍵を残す送信 payload と送信回数で固定する。
+    respondLikeServer(templateWithLayoutRefs)
+    renderEditor(templateWithLayoutRefs)
+
+    const templatePanel = screen.getByRole('tabpanel', { name: 'テンプレート編集' })
+    fireEvent.click(within(within(templatePanel).getByText('age / scalar').closest('.mantine-Paper-root') as HTMLElement).getByRole('button', { name: '削除' }))
+    await advanceAutosave()
+    await advanceAutosave(AUTOSAVE_DEBOUNCE_MS * 2)
+
+    expect(mockedSaveTemplateDraft).toHaveBeenCalledTimes(1)
+    const payload = mockedSaveTemplateDraft.mock.calls[0]?.[2]
+    expect({ layouts: payload?.layouts, defaultLayoutId: payload?.defaultLayoutId }).toStrictEqual({
+      layouts: [
+        { id: 'first', name: '1 つ目', base: { pattern: '02' }, sections: { basic: { show: false }, skills: { show: false, futureKnob: 'skills' } }, items: { uid_name: { show: false, futureKnob: 'keep' } }, futureKey: 'keep' },
+        { id: 'second', name: '2 つ目', base: { pattern: '02' }, sections: { basic: { show: false } } }
+      ],
+      defaultLayoutId: 'first'
+    })
+  })
+
+  it('まとまりを消すと、すべての見せ方からそのまとまりと中の項目の指定を消し、ほかの指定と未知の鍵を残して 1 回だけ保存する', async () => {
+    // Test intent: 「追従で Fable が決めたこと」の消す操作と契約 C-30・C-11 を、消したまとまりの上書きと中の項目の調整をすべての見せ方から除き、ほかの指定と未知の鍵を残す送信 payload と送信回数で固定する。
+    respondLikeServer(templateWithLayoutRefs)
+    renderEditor(templateWithLayoutRefs)
+
+    const templatePanel = screen.getByRole('tabpanel', { name: 'テンプレート編集' })
+    fireEvent.click(within(within(templatePanel).getByRole('textbox', { name: 'セクション id' }).closest('.mantine-Group-root') as HTMLElement).getByRole('button', { name: '削除' }))
+    await advanceAutosave()
+    await advanceAutosave(AUTOSAVE_DEBOUNCE_MS * 2)
+
+    expect(mockedSaveTemplateDraft).toHaveBeenCalledTimes(1)
+    const payload = mockedSaveTemplateDraft.mock.calls[0]?.[2]
+    expect({ layouts: payload?.layouts, defaultLayoutId: payload?.defaultLayoutId }).toStrictEqual({
+      layouts: [
+        { id: 'first', name: '1 つ目', base: { pattern: '02' }, sections: { skills: { show: false, futureKnob: 'skills' } }, futureKey: 'keep' },
+        { id: 'second', name: '2 つ目', base: { pattern: '02' } }
+      ],
+      defaultLayoutId: 'first'
+    })
+  })
+
+  it('まとまりの識別子を打ち替えると、すべての見せ方でそのまとまりの指定を新しい識別子へ移し、ほかの指定を残して 1 回だけ保存する', async () => {
+    // Test intent: 「追従で Fable が決めたこと」と契約 C-06・U-02・C-11 を、識別子を 2 回打ち替えてもまとまりの指定が新しい識別子へ移り、ほかの指定と未知の鍵を残す送信 payload と送信回数で固定する。移した鍵は元の位置に置くので、鍵の順も見る（toStrictEqual は鍵の順を見ない。順が変わると、識別子を元に戻したときに中身が保存済みと同じでも署名が変わり、自動保存が 1 回走る）。
+    respondLikeServer(templateWithLayoutRefs)
+    renderEditor(templateWithLayoutRefs)
+
+    const templatePanel = screen.getByRole('tabpanel', { name: 'テンプレート編集' })
+    fireEvent.change(within(templatePanel).getByRole('textbox', { name: 'セクション id' }), { target: { value: 'prof' } })
+    fireEvent.change(within(templatePanel).getByRole('textbox', { name: 'セクション id' }), { target: { value: 'profile' } })
+    await advanceAutosave()
+    await advanceAutosave(AUTOSAVE_DEBOUNCE_MS * 2)
+
+    expect(mockedSaveTemplateDraft).toHaveBeenCalledTimes(1)
+    const payload = mockedSaveTemplateDraft.mock.calls[0]?.[2]
+    expect({ layouts: payload?.layouts, defaultLayoutId: payload?.defaultLayoutId }).toStrictEqual({
+      layouts: [
+        { id: 'first', name: '1 つ目', base: { pattern: '02' }, sections: { profile: { show: false }, skills: { show: false, futureKnob: 'skills' } }, items: { uid_name: { show: false, futureKnob: 'keep' }, uid_age: { show: false } }, futureKey: 'keep' },
+        { id: 'second', name: '2 つ目', base: { pattern: '02' }, sections: { profile: { show: false } }, items: { uid_age: { show: false } } }
+      ],
+      defaultLayoutId: 'first'
+    })
+    expect(payload?.layouts.map((layout) => Object.keys(layout.sections ?? {}))).toStrictEqual([['profile', 'skills'], ['profile']])
+  })
+
+  it('鍵の順がまとまりの順と違う見せ方でも、識別子を打ち替えたまとまりの指定を元の位置に置いて 1 回だけ保存する', async () => {
+    // Test intent: 「追従で Fable が決めたこと」と契約 C-06・U-02 を、移す鍵が先頭でなく、鍵の順がひな形のまとまりの順とも辞書順とも違う見せ方（技能を先に隠した形）で、移した鍵を元の位置に置く送信 payload の鍵の順と送信回数で固定する（識別子を 2 回打ち替える it は移す鍵が先頭なので、先頭へ置く書き換えと鍵を並べ直す書き換えを見分けない）。
+    const template: CharacterSheetTemplateEntity = { ...templateWithLayoutRefs, layouts: [{ id: 'cards', name: 'カード', base: { pattern: '02' }, sections: { skills: { show: false }, basic: { show: false } } }], defaultLayoutId: 'cards' }
+    respondLikeServer(template)
+    renderEditor(template)
+
+    const templatePanel = screen.getByRole('tabpanel', { name: 'テンプレート編集' })
+    fireEvent.change(within(templatePanel).getByRole('textbox', { name: 'セクション id' }), { target: { value: 'profile' } })
+    await advanceAutosave()
+    await advanceAutosave(AUTOSAVE_DEBOUNCE_MS * 2)
+
+    expect(mockedSaveTemplateDraft).toHaveBeenCalledTimes(1)
+    const payload = mockedSaveTemplateDraft.mock.calls[0]?.[2]
+    expect(payload?.layouts.map((layout) => Object.keys(layout.sections ?? {}))).toStrictEqual([['skills', 'profile']])
+  })
+
+  it('ほかのまとまりが使う識別子に変えると、元のまとまりの指定を捨て、ほかのまとまりの指定を上書きしない', async () => {
+    // Test intent: 「追従で Fable が決めたこと」と契約 C-06・U-02・C-11 を、ほかのまとまりが使う識別子への変更では元の指定だけを捨て、既存の指定と未知の鍵を残す送信 payload と送信回数で固定する。
+    respondLikeServer(templateWithLayoutRefs)
+    renderEditor(templateWithLayoutRefs)
+
+    const templatePanel = screen.getByRole('tabpanel', { name: 'テンプレート編集' })
+    fireEvent.change(within(templatePanel).getByRole('textbox', { name: 'セクション id' }), { target: { value: 'skills' } })
+    await advanceAutosave()
+    await advanceAutosave(AUTOSAVE_DEBOUNCE_MS * 2)
+
+    expect(mockedSaveTemplateDraft).toHaveBeenCalledTimes(1)
+    const payload = mockedSaveTemplateDraft.mock.calls[0]?.[2]
+    expect({ layouts: payload?.layouts, defaultLayoutId: payload?.defaultLayoutId }).toStrictEqual({
+      layouts: [
+        { id: 'first', name: '1 つ目', base: { pattern: '02' }, sections: { skills: { show: false, futureKnob: 'skills' } }, items: { uid_name: { show: false, futureKnob: 'keep' }, uid_age: { show: false } }, futureKey: 'keep' },
+        { id: 'second', name: '2 つ目', base: { pattern: '02' }, items: { uid_age: { show: false } } }
+      ],
+      defaultLayoutId: 'first'
+    })
+  })
+
+  it('識別子が予約語の間に隠したまとまりも、識別子を直すと指定ごと新しい識別子へ移る', async () => {
+    // Test intent: 「追従で Fable が決めたこと」と契約 C-06・U-02・C-11 を、予約語の識別子で parse に通らない間に加えた指定も、識別子を直すと新しい識別子へ移り未知の鍵を残す送信 payload と送信回数で固定する。
+    const template: CharacterSheetTemplateEntity = { ...initialTemplate, layouts: [{ id: 'cards', name: 'カード', base: { pattern: '02' }, sections: { basic: { futureKnob: 'keep' } } }], defaultLayoutId: 'cards' }
+    respondLikeServer(template)
+    renderEditor(template)
+
+    const templatePanel = screen.getByRole('tabpanel', { name: 'テンプレート編集' })
+    fireEvent.change(within(templatePanel).getByRole('textbox', { name: 'セクション id' }), { target: { value: 'constructor' } })
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    const layoutPanel = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
+    fireEvent.click(within(layoutPanel).getByRole('checkbox', { name: '1 番目の見せ方の 1 番目のまとまり（基本）を隠す' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'テンプレート編集' }))
+
+    const updatedTemplatePanel = screen.getByRole('tabpanel', { name: 'テンプレート編集' })
+    fireEvent.change(within(updatedTemplatePanel).getByRole('textbox', { name: 'セクション id' }), { target: { value: 'basic2' } })
+    await advanceAutosave()
+    await advanceAutosave(AUTOSAVE_DEBOUNCE_MS * 2)
+
+    expect(mockedSaveTemplateDraft).toHaveBeenCalledTimes(1)
+    const payload = mockedSaveTemplateDraft.mock.calls[0]?.[2]
+    expect({ layouts: payload?.layouts, defaultLayoutId: payload?.defaultLayoutId }).toStrictEqual({
+      layouts: [{ id: 'cards', name: 'カード', base: { pattern: '02' }, sections: { basic2: { show: false, futureKnob: 'keep' } } }],
+      defaultLayoutId: 'cards'
+    })
+  })
+
+  it('非推奨版の見せ方は読むだけにし、今の値を選べない状態で見せる', () => {
+    // Test intent: 「公開済みの見せ方で Fable が決めたこと」の見せ方の側の項（見せ方を書けるのは下書きと公開済みで、非推奨版はどの経路でも書けない = 契約 C-37）と、「削除と並べ替えで Fable が決めたこと」の読むだけのときは 3 つのボタンを出さない項、「名前と最初に表示する見せ方で Fable が決めたこと」の名前の入力欄の項（読むだけのときは今の名前の文字のまま出す）と選択の項（書けるときに 2 件以上あるときだけ出す）、「カードの設定で Fable が決めたこと」と「隠す設定で Fable が決めたこと」の読むだけのときの項（同じ部品を選べない状態で出し、今の値を見せる）に対し、非推奨版で入力欄と選択を出さず、設定の選択肢と隠す一覧をすべて選べなくし、今の値を選んだ形で見せることを固定する（今の値は先頭の選択肢と違う値にし、値を渡さないときに先頭が選ばれる形と見分ける）。
+    const template: CharacterSheetTemplateEntity = {
+      ...templateWithLayouts,
+      status: 'deprecated',
+      layouts: [
+        { id: 'zz_table', name: 'わたしの卓用', base: { pattern: '02', columns: 4, valueSize: 'large' }, sections: { basic: { show: false } } },
+        { id: 'aa_list', name: 'あの一覧', base: { pattern: '01' } }
+      ]
+    }
+    respondLikeServer(template)
+    renderEditor(template)
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    const panel = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
+    expect(within(panel).getByText('非推奨版のテンプレートの見せ方は変えられません')).toBeTruthy()
+    expect(within(panel).queryByText('公開済みのテンプレートの見せ方は、変えるとすぐに身内のキャラクターの表示へ届きます')).toBeNull()
+    expect(within(panel).queryByRole('button', { name: '見せ方を追加' })).toBeNull()
+    expect(within(panel).queryByRole('button', { name: '1 番目の見せ方を上へ' })).toBeNull()
+    expect(within(panel).queryByRole('button', { name: '1 番目の見せ方を下へ' })).toBeNull()
+    expect(within(panel).queryByRole('button', { name: '1 番目の見せ方を削除' })).toBeNull()
+    expect(within(panel).queryByRole('textbox', { name: '1 番目の見せ方の名前' })).toBeNull()
+    expect(within(panel).queryByRole('combobox', { name: '最初に表示する見せ方' })).toBeNull()
+    expect(within(within(panel).getByRole('radiogroup', { name: '1 番目の見せ方の一段に置く数' })).getAllByRole('radio').map((radio) => (radio as HTMLInputElement).disabled)).toStrictEqual([true, true, true])
+    expect(within(within(panel).getByRole('radiogroup', { name: '1 番目の見せ方の値の大きさ' })).getAllByRole('radio').map((radio) => (radio as HTMLInputElement).disabled)).toStrictEqual([true, true])
+    expect(within(within(panel).getByRole('radiogroup', { name: '1 番目の見せ方の説明' })).getAllByRole('radio').map((radio) => (radio as HTMLInputElement).disabled)).toStrictEqual([true, true])
+    expect(['1 番目の見せ方の 1 番目のまとまり（基本）を隠す', '1 番目の見せ方の 1 番目のまとまりの 1 番目の項目（名前）を隠す'].map((name) => (within(panel).getByRole('checkbox', { name }) as HTMLInputElement).disabled)).toStrictEqual([true, true])
+    expect(within(within(panel).getByRole('radiogroup', { name: '1 番目の見せ方の一段に置く数' })).getAllByRole('radio').map((radio) => (radio as HTMLInputElement).checked)).toStrictEqual([false, false, true])
+    expect(within(within(panel).getByRole('radiogroup', { name: '1 番目の見せ方の値の大きさ' })).getAllByRole('radio').map((radio) => (radio as HTMLInputElement).checked)).toStrictEqual([false, true])
+    expect(within(within(panel).getByRole('radiogroup', { name: '1 番目の見せ方の説明' })).getAllByRole('radio').map((radio) => (radio as HTMLInputElement).checked)).toStrictEqual([false, true])
+    expect(['1 番目の見せ方の 1 番目のまとまり（基本）を隠す', '1 番目の見せ方の 1 番目のまとまりの 1 番目の項目（名前）を隠す'].map((name) => (within(panel).getByRole('checkbox', { name }) as HTMLInputElement).checked)).toStrictEqual([true, false])
+    expect(within(panel).getByText('わたしの卓用')).toBeTruthy()
+    expect(within(panel).getByText('あの一覧')).toBeTruthy()
+  })
+
+  it('公開済みの見せ方は下書きと同じ操作を出し、変えるとすぐに届くことを知らせる', () => {
+    // Test intent: 「公開済みの見せ方で Fable が決めたこと」の見せ方の側の項（見せ方を書けるのは下書きと公開済み = 契約 C-37）と見せ方のタブの注記の項（公開済みは変えるとすぐに届くことを知らせる = 契約 C-22）を、公開済みで追加・上へ・下へ・削除のボタンと名前の入力欄と最初に表示する見せ方の選択が出ること、公開済みの注記が出て非推奨版の注記が出ないことで固定する（設定の選択肢と隠す一覧を選べることは、下書きと公開済みの it.each が見る）。
+    const template: CharacterSheetTemplateEntity = { ...templateWithLayouts, status: 'published' }
+    respondLikeServer(template)
+    renderEditor(template)
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    const panel = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
+    expect(within(panel).getByText('公開済みのテンプレートの見せ方は、変えるとすぐに身内のキャラクターの表示へ届きます')).toBeTruthy()
+    expect(within(panel).queryByText('非推奨版のテンプレートの見せ方は変えられません')).toBeNull()
+    expect(within(panel).getByRole('button', { name: '見せ方を追加' })).toBeTruthy()
+    expect(within(panel).getByRole('button', { name: '1 番目の見せ方を上へ' })).toBeTruthy()
+    expect(within(panel).getByRole('button', { name: '1 番目の見せ方を下へ' })).toBeTruthy()
+    expect(within(panel).getByRole('button', { name: '1 番目の見せ方を削除' })).toBeTruthy()
+    expect(within(panel).getByRole('textbox', { name: '1 番目の見せ方の名前' })).toBeTruthy()
+    expect(within(panel).getByRole('combobox', { name: '最初に表示する見せ方' })).toBeTruthy()
+  })
+
+  it('下書きでは見せ方のタブに注記を出さない', () => {
+    // Test intent: 「公開済みの見せ方で Fable が決めたこと」の見せ方のタブの注記の項（公開済みは変えるとすぐに届くことを知らせ、非推奨版は変えられないことを知らせる）に対し、下書きにはどちらの注記も出さないことを、見せ方を追加できる下書きで固定する（出ない側も見る）。
+    respondLikeServer(initialTemplate)
+    renderEditor()
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    const panel = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
+    expect(within(panel).getByRole('button', { name: '見せ方を追加' })).toBeTruthy()
+    expect(within(panel).queryByText('公開済みのテンプレートの見せ方は、変えるとすぐに身内のキャラクターの表示へ届きます')).toBeNull()
+    expect(within(panel).queryByText('非推奨版のテンプレートの見せ方は変えられません')).toBeNull()
+  })
+
+  it('server と同じ整形後も自動保存を繰り返さない', async () => {
+    // Test intent: 「Fable が決めたこと」の現在の自動保存をそのまま使う決定を、server 応答後の送信回数で固定する。
+    respondLikeServer(templateWithoutLayouts)
+    renderEditor(templateWithoutLayouts)
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    fireEvent.click(screen.getByRole('button', { name: '見せ方を追加' }))
+    await advanceAutosave()
+    await advanceAutosave(AUTOSAVE_DEBOUNCE_MS * 2)
+
+    expect(mockedSaveTemplateDraft).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('保存しました。')).toBeTruthy()
+  })
+
+  it('保存失敗の再試行はシートレイアウト編集を選んだまま使える', async () => {
+    // Test intent: 「指示書を下書きするときに Fable が決めたこと」の保存エラーを作業タブの外に置く決定を固定する。
+    mockedSaveTemplateDraft.mockResolvedValue({
+      conflict: false,
+      messages: ['一時的に保存できません'],
+      retryable: true
+    })
+    renderEditor()
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    })
+    expect(screen.getByRole('tab', { name: 'シートレイアウト編集', selected: true })).toBeTruthy()
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '再試行' }))
+    })
+
+    expect(mockedSaveTemplateDraft).toHaveBeenCalledTimes(2)
+    expect(mockedSaveTemplateDraft.mock.calls.map(([, intent]) => intent)).toEqual(['save', 'save'])
+  })
+
+  it('保存の競合はシートレイアウト編集を選んだままでも再読み込みへ進める', async () => {
+    // Test intent: 「指示書を下書きするときに Fable が決めたこと」の並びの項（見出し、保存の状態と保存のエラーの表示、2 つのタブの順）に対し、競合の知らせ（文と「再読み込み」は同じ Alert）を作業画面のタブの外に置くことを、隠れたパネルを探さない role の検索で「再読み込み」に届くことから固定する。
+    mockedSaveTemplateDraft.mockResolvedValue({ conflict: true, messages: ['draftRevision が競合しました'] })
+    renderEditor()
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    })
+
+    expect(screen.getByRole('tab', { name: 'シートレイアウト編集', selected: true })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '再読み込み' })).toBeTruthy()
+  })
+
+  it('プレビューと作業画面を往復しても試入力値を保ち、保存payloadへ混ぜない', async () => {
+    // Test intent: 「指示書を下書きするときに Fable が決めたこと」の各パネル内の一時状態を消さない決定を固定する。
+    respondLikeServer(initialTemplate)
+    renderEditor()
+    const preview = within(screen.getByRole('tabpanel', { name: '入力プレビュー' }))
+    fireEvent.change(preview.getByLabelText('名前'), { target: { value: 'アリス' } })
+
+    fireEvent.click(screen.getByRole('tab', { name: /^プレビュー$/ }))
+    const layoutPreview = within(screen.getByRole('tabpanel', { name: /^プレビュー$/ }))
+    expect(layoutPreview.getByText('アリス')).toBeTruthy()
+    expect(mockedSaveTemplateDraft).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+    // 自動保存前の設定をプレビューへ渡す。公開やserver応答は不要。
+    fireEvent.click(screen.getByRole('button', { name: '1 番目の見せ方を削除' }))
+    fireEvent.click(screen.getByRole('button', { name: '見せ方を追加' }))
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: '1 番目の見せ方の一段に置く数' })).getByRole('radio', { name: '4つ' }))
+    fireEvent.click(screen.getByRole('tab', { name: /^プレビュー$/ }))
+    const previewPanel = screen.getByRole('tabpanel', { name: /^プレビュー$/ })
+    expect(previewPanel.querySelector('[data-sheet-cards-columns]')?.getAttribute('data-sheet-cards-columns')).toBe('4')
+    expect(within(previewPanel).getByText('アリス')).toBeTruthy()
+    expect(mockedSaveTemplateDraft).not.toHaveBeenCalled()
+    await advanceAutosave()
+    const savedPayload = mockedSaveTemplateDraft.mock.calls[0]?.[2]
+    expect(savedPayload).toBeDefined()
+    expect(JSON.stringify(savedPayload)).not.toContain('アリス')
+    expect(savedPayload).not.toHaveProperty('previewValues')
+
+    fireEvent.click(screen.getByRole('tab', { name: 'テンプレート編集' }))
+
+    const restoredPreview = within(screen.getByRole('tabpanel', { name: '入力プレビュー' }))
+    expect((restoredPreview.getByLabelText('名前') as HTMLInputElement).value).toBe('アリス')
+  })
+
+  it('シートレイアウト編集から検証すると結果が見えるタブへ戻る', () => {
+    // Test intent: 「指示書を下書きするときに Fable が決めたこと」の検証時に編集面と検証結果を選ぶ決定を固定する。
+    respondLikeServer(validationErrorTemplate)
+    renderEditor(validationErrorTemplate)
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    fireEvent.click(screen.getByRole('button', { name: '検証' }))
+
+    expect(screen.getByRole('tab', { name: 'テンプレート編集', selected: true })).toBeTruthy()
+    expect(screen.getByRole('tab', { name: '検証結果', selected: true })).toBeTruthy()
+    expect(screen.getByText('検証エラー')).toBeTruthy()
+  })
+})
+
+/**
+ * Test intent: layout-s8-decisions-2026-11-03.md の節「S8e の指示書を下書きするときに Fable が決めたこと（2026-11-04）」のうち、下書き以外のときにテンプレート編集を読むだけにする項を固定する。
+ * 下の各 it の 1 行目は、この節を「読むだけで Fable が決めたこと」と書き、layout-contract-2026-09-27.md に同じ規則の行があるときだけ契約の番号を足す。
+ * 包みは fieldset の disabled で部品をまとめて止めるので、部品の `.disabled` は false のままになる。止まっていることは `matches(':disabled')` で見る（jsdom の :disabled は fieldset の祖先を見る。押しても handler は走るので、押して変わらないことでは見ない）。NumberInput の増減ボタンだけは自分の disabled を持つので `.disabled` で見る。
+ */
+describe('TemplateEditorV3 template tab when not draft', () => {
+  // Invariant: まとまりにブロックとプールを、項目に上限と下限と増減量を持つトラックを置き、NumberInput を使う入力のうち、まとまりのカードとトラックの詳細に出る 5 つ（ブロックの上限予算・プールの予算・トラックの上限・下限・増減量）がすべて描かれる形にする（number scalar の上限はこの詳細に出ないので、別の it で見る）。トラックは最初の項目なので、開いたときに詳細が出る。
+  function readOnlyTemplate(status: CharacterSheetTemplateEntity['status']): CharacterSheetTemplateEntity {
+    return {
+      ...initialTemplate,
+      status,
+      sections: [
+        {
+          id: 'basic',
+          label: '基本',
+          blocks: [{ id: 'combat', label: '戦闘', cap: 10 }],
+          pools: [{ id: 'career', label: '職業ポイント', total: 100, partsKey: 'career' }],
+          fields: [
+            { id: 'hp', uid: 'uid_hp', label: 'HP', type: 'track', max: 10, min: 0, style: 'gauge', role: { kind: 'resource', deltas: [-1] } }
+          ]
+        }
+      ]
+    }
+  }
+
+  // 包みが止める部品の集め方。見て回る操作（まとまりのタブ・右の列）は包みの外なので数えない。
+  function structureControls(): HTMLElement[] {
+    const templatePanel = screen.getByRole('tabpanel', { name: 'テンプレート編集' })
+    const rightPanePanels = ['入力プレビュー', '検証結果'].map((name) => {
+      const tab = within(templatePanel).getByRole('tab', { name })
+      const panelId = tab.getAttribute('aria-controls')
+      const panel = panelId === null ? null : document.getElementById(panelId)
+      if (panel === null) throw new Error(`${name}の tabpanel が見つかりません`)
+      return panel
+    })
+
+    return Array.from(templatePanel.querySelectorAll<HTMLElement>('input, textarea, select, button')).filter(
+      (control) =>
+        control.getAttribute('role') !== 'tab' && rightPanePanels.every((panel) => !panel.contains(control))
+    )
+  }
+
+  afterEach(cleanup)
+
+  it.each(['published', 'deprecated'] as const)('下書き以外（%s）のとき、テンプレート編集の入力と操作をすべて止める', (status) => {
+    // Test intent: 「読むだけで Fable が決めたこと」の包む 3 か所を、テンプレート編集の部品（まとまりのタブと右の列を除く）がすべて :disabled になることで固定する。数は下書きの it と同じ literal で見る（少ない部品の上で「すべて」が空振りしないように）。
+    renderEditor(readOnlyTemplate(status))
+    const controls = structureControls()
+
+    expect(controls).toHaveLength(66)
+    expect(controls.filter((control) => !control.matches(':disabled'))).toEqual([])
+  })
+
+  it('下書きのとき、テンプレート編集の部品は自分の disabled のほかでは止まらない', () => {
+    // Test intent: 「読むだけで Fable が決めたこと」の包みの条件が下書きを止めないことを、下書き以外の it と同じ部品・同じ数で、:disabled が部品自身の disabled と一致することで固定する（両側で見る。ブロックの上へ・下へのように、下書きでも自分の disabled で止まる部品がある）。
+    renderEditor(readOnlyTemplate('draft'))
+    const controls = structureControls()
+
+    expect(controls).toHaveLength(66)
+    expect(controls.filter((control) => control.matches(':disabled') !== (control as HTMLInputElement).disabled)).toEqual([])
+  })
+
+  it('公開済みでも、まとまりのタブ・項目の一覧・右の列は使える', () => {
+    // Test intent: 「読むだけで Fable が決めたこと」の包まないもの（見て回る操作）を、公開済みで、まとまりのタブを押すとまとまりが替わり、項目の一覧を押すと詳細が替わり、右の列のタブと入力プレビューの入力が :disabled でないことで固定する。
+    const template: CharacterSheetTemplateEntity = { ...initialTemplate, status: 'published', sections: [{ id: 'basic', label: '基本', fields: [{ id: 'name', uid: 'uid_name', label: '名前', type: 'scalar', valueType: 'text' }] }, { id: 'skills', label: '技能', fields: [{ id: 'climb', uid: 'uid_climb', label: '登攀', type: 'scalar', valueType: 'number' }, { id: 'dodge', uid: 'uid_dodge', label: '回避', type: 'scalar', valueType: 'number' }] }] }
+    renderEditor(template)
+
+    const templatePanel = screen.getByRole('tabpanel', { name: 'テンプレート編集' })
+    // NOTE: 入力プレビューもまとまりをタブで描くので、テンプレート編集のパネルには「技能」のタブが 2 つある。文書の順で先にあるのが左の列のまとまりのタブで、同じ spec の it「section タブ切替時に field 詳細を閉じ、元のタブへ戻ると復元する」と同じ引き方にする。
+    const skillsTab = within(templatePanel).getAllByRole('tab', { name: '技能' })[0]!
+    expect(skillsTab.matches(':disabled')).toBe(false)
+    fireEvent.click(skillsTab)
+    expect((within(templatePanel).getByRole('textbox', { name: 'セクション表示名' }) as HTMLInputElement).value).toBe('技能')
+
+    const dodgeRow = within(templatePanel).getByText('dodge / scalar').closest('.mantine-Paper-root')
+    expect(dodgeRow).not.toBeNull()
+    fireEvent.click(dodgeRow!)
+    expect((within(templatePanel).getByRole('textbox', { name: '表示名' }) as HTMLInputElement).value).toBe('回避')
+
+    const inputPreviewTab = within(templatePanel).getByRole('tab', { name: '入力プレビュー' })
+    const validationResultsTab = within(templatePanel).getByRole('tab', { name: '検証結果' })
+    expect(inputPreviewTab.matches(':disabled')).toBe(false)
+    expect(validationResultsTab.matches(':disabled')).toBe(false)
+    const inputPreviewPanel = within(templatePanel).getByRole('tabpanel', { name: '入力プレビュー' })
+    const previewInputs = within(inputPreviewPanel).getAllByRole('textbox')
+    expect(previewInputs.length).toBeGreaterThan(0)
+    expect(previewInputs.filter((input) => input.matches(':disabled'))).toEqual([])
+  })
+
+  it.each([['draft', false], ['published', true], ['deprecated', true]] as const)('%s のとき、NumberInput の増減ボタンの disabled は %s', (status, disabled) => {
+    // Test intent: 「読むだけで Fable が決めたこと」の NumberInput に自分の disabled も渡す項を、readOnlyTemplate が描く、NumberInput を使う 5 つの入力それぞれの増減ボタン（2 つずつ）の .disabled で固定する（fieldset では増減ボタンの pointerdown が止まらず、.disabled も false のまま）。
+    renderEditor(readOnlyTemplate(status))
+
+    for (const name of ['ブロック 1 の上限予算', 'プール 1 の予算', '上限', '下限', '増減量 1']) {
+      const input = screen.getByRole('textbox', { name })
+      const root = input.closest('.mantine-NumberInput-root')
+      expect(root).not.toBeNull()
+      expect(
+        Array.from(root!.querySelectorAll<HTMLButtonElement>('button[data-direction]')).map((button) => button.disabled)
+      ).toEqual([disabled, disabled])
+    }
+  })
+
+  it.each([['draft', false], ['published', true], ['deprecated', true]] as const)('%s のとき、number scalar の上限の増減ボタンの disabled は %s', (status, disabled) => {
+    // Test intent: 「読むだけで Fable が決めたこと」の NumberInput に自分の disabled も渡す項を、readOnlyTemplate が描かない number scalar の上限（項目の詳細に出る入力は、選んでいる項目の型で変わる）の増減ボタンの .disabled で固定する。
+    renderEditor({ ...templateWithField({ id: 'score', uid: 'uid_score', label: 'score', type: 'scalar', valueType: 'number' }), status })
+
+    const root = screen.getByRole('textbox', { name: '上限' }).closest('.mantine-NumberInput-root')
+    expect(root).not.toBeNull()
+    expect(Array.from(root!.querySelectorAll<HTMLButtonElement>('button[data-direction]')).map((button) => button.disabled)).toEqual([disabled, disabled])
+  })
+
+  it.each([['draft', false], ['published', true], ['deprecated', true]] as const)('%s のとき、「公開する」の disabled は %s', (status, disabled) => {
+    // Test intent: 「読むだけで Fable が決めたこと」の「公開する」は下書きのときだけ押せる項を、3 つの状態の .disabled で固定する（server の公開は下書きだけを受ける）。
+    renderEditor(readOnlyTemplate(status))
+
+    expect((screen.getByRole('button', { name: '公開する' }) as HTMLButtonElement).disabled).toBe(disabled)
+  })
+
+  it.each([['published', '公開済みのテンプレートの項目とメタ情報は変えられません。見せ方は「シートレイアウト編集」で変えられます'], ['deprecated', '非推奨版のテンプレートは変えられません']] as const)('%s のとき、テンプレート編集の先頭に「%s」と出し、包みの外に置く', (status, message) => {
+    // Test intent: 「読むだけで Fable が決めたこと」のテンプレート編集の注記を、状態ごとの文と、文がパネルの最初の要素で包み（fieldset）の外にあることで固定する。
+    renderEditor(readOnlyTemplate(status))
+
+    const templatePanel = screen.getByRole('tabpanel', { name: 'テンプレート編集' })
+    expect(within(templatePanel).getByText(message).closest('fieldset')).toBeNull()
+    expect(templatePanel.firstElementChild).toBe(within(templatePanel).getByText(message))
+  })
+
+  it('下書きのとき、テンプレート編集に読むだけの注記を出さない', () => {
+    // Test intent: 「読むだけで Fable が決めたこと」のテンプレート編集の注記を出すのは下書き以外のときだけであることを、下書きで 2 つの文がどちらも出ないことで固定する（出ない側も見る）。
+    renderEditor(readOnlyTemplate('draft'))
+
+    const templatePanel = screen.getByRole('tabpanel', { name: 'テンプレート編集' })
+    expect(within(templatePanel).queryByText('公開済みのテンプレートの項目とメタ情報は変えられません。見せ方は「シートレイアウト編集」で変えられます')).toBeNull()
+    expect(within(templatePanel).queryByText('非推奨版のテンプレートは変えられません')).toBeNull()
+  })
+})
+
+/**
+ * Test intent: layout-s8-decisions-2026-11-03.md の節「S8e の指示書を下書きするときに Fable が決めたこと（2026-11-04）」と節「S8e-3 の指示書を下書きするときに Fable が決めたこと（2026-11-04）」のうち、ひな形の状態ごとの書き手（公開済みは見せ方だけの保存、下書きは今の保存）と「保存」の項を固定する。
+ * 下の各 it の 1 行目は、前の節を「公開済みの見せ方で Fable が決めたこと」、後の節を「配線で Fable が決めたこと」と書き、layout-contract-2026-09-27.md に同じ規則の行があるときだけ契約の番号を足す。
+ * 保存中の編集・409・400・再試行・最後の見せ方を消したときの null は、書き手 2 本が共有する送信の状態機械と部品の書き込みの関数の振る舞いで、下書きの it と actions の spec が固定しているので、ここでは見ない（「配線で Fable が決めたこと」）。
+ */
+describe('TemplateEditorV3 writer by status', () => {
+  // Invariant: 見せ方を 2 件持つ公開済みのひな形。1 番目はカードの並べ方で設定が無いので、一段に置く数を変えると、その見せ方の下地に鍵が 1 つ増える。
+  const publishedTemplate: CharacterSheetTemplateEntity = {
+    ...initialTemplate,
+    status: 'published',
+    layouts: [
+      { id: 'zz_table', name: 'わたしの卓用', base: { pattern: '02' } },
+      { id: 'aa_list', name: 'あの一覧', base: { pattern: '01' } }
+    ],
+    defaultLayoutId: 'aa_list'
+  }
+
+  beforeEach(() => {
+    jest.useFakeTimers()
+  })
+
+  afterEach(() => {
+    cleanup()
+    jest.useRealTimers()
+  })
+
+  // Test prerequisite: 見せ方だけの保存の応答を server と同じ形にする（server の service と repository の updateLayouts）。版が合わなければ競合、合えば見せ方を server と同じ engine の関数で整えて（engine の prepareSheetLayouts と同じ parse → prune → normalize の順。validate と、状態と鍵の検査〔非推奨版の 409・3 キーの 400〕は通さない）版を 1 つ進め、見せ方以外の鍵は payload ではなく server の今の文書から返す（payload を返す mock では、見せ方だけの保存が運ばない編集が応答で消えるずれが見えない）。
+  // mockImplementation は clearMocks で消えず、前の it の「server の今の文書」を持ち越すので、見せ方だけの保存を呼ぶ it は render の前に毎回呼ぶ。
+  function respondToLayoutsLikeServer(initial: CharacterSheetTemplateEntity) {
+    let current = initial
+    mockedSaveTemplateLayouts.mockImplementation(async (_templateId, payload) => {
+      if (payload.draftRevision !== current.draftRevision) {
+        return { conflict: true, messages: ['draftRevision conflict'] }
+      }
+      const parsed = parseSheetLayouts(payload.layouts)
+      if (!parsed.ok) {
+        return { conflict: false, messages: parsed.issues.map((issue) => issue.message), retryable: false }
+      }
+
+      const merged = { ...current, layouts: payload.layouts, defaultLayoutId: payload.defaultLayoutId }
+      const pruned = pruneSheetLayoutRefs(toSheetTemplate(current), toSheetTemplate(merged), parsed.layouts)
+      current = { ...merged, layouts: normalizeSheetLayouts(toSheetTemplate(merged), pruned.layouts), draftRevision: current.draftRevision + 1 }
+      return { template: current }
+    })
+  }
+
+  it('公開済みで見せ方を変えると、見せ方だけの保存を 1 回だけ呼び、下書きの保存は呼ばない', async () => {
+    // Test intent: 「公開済みの見せ方で Fable が決めたこと」の書き手の項（送信の 1 か所で送る値の status を見て、公開済みは見せ方だけの保存を呼ぶ）と契約 C-14・C-28 を、公開済みで一段に置く数を変えたときの呼び出しの回数・ひな形の id・見せ方の 3 キーで固定し、server と同じ形の応答の後に自動保存を繰り返さないことも見る。
+    respondToLayoutsLikeServer(publishedTemplate)
+    renderEditor(publishedTemplate)
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: '1 番目の見せ方の一段に置く数' })).getByRole('radio', { name: '4つ' }))
+    await advanceAutosave()
+    await advanceAutosave(AUTOSAVE_DEBOUNCE_MS * 2)
+
+    expect(mockedSaveTemplateDraft).not.toHaveBeenCalled()
+    expect(mockedSaveTemplateLayouts).toHaveBeenCalledTimes(1)
+    expect(mockedSaveTemplateLayouts.mock.calls[0]?.[0]).toBe('template-1')
+    const payload = mockedSaveTemplateLayouts.mock.calls[0]?.[1]
+    expect({ draftRevision: payload?.draftRevision, layouts: payload?.layouts, defaultLayoutId: payload?.defaultLayoutId }).toStrictEqual({
+      draftRevision: 1,
+      layouts: [
+        { id: 'zz_table', name: 'わたしの卓用', base: { pattern: '02', columns: 4 } },
+        { id: 'aa_list', name: 'あの一覧', base: { pattern: '01' } }
+      ],
+      defaultLayoutId: 'aa_list'
+    })
+    expect(screen.getByText('保存しました。')).toBeTruthy()
+  })
+
+  it('下書きで見せ方を変えると、今の保存だけを呼び、見せ方だけの保存は呼ばない', async () => {
+    // Test intent: 「公開済みの見せ方で Fable が決めたこと」の書き手の項の「下書きは今の PUT の 1 本のまま」を、下書きで一段に置く数を変えたときに今の保存を autosave で 1 回だけ呼び、見せ方だけの保存を呼ばないことで固定する（公開済みの it と両側で見る）。
+    const draftTemplate: CharacterSheetTemplateEntity = { ...publishedTemplate, status: 'draft' }
+    mockedSaveTemplateDraft.mockImplementation(async (_templateId, _intent, payload) => ({ template: { ...payload, draftRevision: payload.draftRevision + 1 } }))
+    renderEditor(draftTemplate)
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: '1 番目の見せ方の一段に置く数' })).getByRole('radio', { name: '4つ' }))
+    await advanceAutosave()
+
+    expect(mockedSaveTemplateLayouts).not.toHaveBeenCalled()
+    expect(mockedSaveTemplateDraft.mock.calls.map(([, intent]) => intent)).toStrictEqual(['autosave'])
+  })
+
+  it('下書きを公開した直後から、見せ方は見せ方だけの保存で、公開の応答の版で送る', async () => {
+    // Test intent: 「公開済みの見せ方で Fable が決めたこと」の書き手の項（送る値の status で選ぶ）と契約 C-26 を、下書きで「公開する」を押してから一段に置く数を変えたとき、テンプレート編集が読むだけになり、見せ方だけの保存が公開の応答の版で 1 回呼ばれることで固定する（開いたときの状態で書き手を選ぶ書き換えを見分ける）。
+    const draftTemplate: CharacterSheetTemplateEntity = { ...publishedTemplate, status: 'draft' }
+    mockedSaveTemplateDraft.mockImplementationOnce(async (_templateId, _intent, payload) => ({ template: { ...payload, status: 'published', draftRevision: payload.draftRevision + 1 } }))
+    respondToLayoutsLikeServer({ ...publishedTemplate, draftRevision: 2 })
+    renderEditor(draftTemplate)
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '公開する' }))
+    })
+    expect(within(screen.getByRole('tabpanel', { name: 'テンプレート編集' })).getByRole('textbox', { name: 'テンプレート名' }).matches(':disabled')).toBe(true)
+
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: '1 番目の見せ方の一段に置く数' })).getByRole('radio', { name: '4つ' }))
+    await advanceAutosave()
+
+    expect(mockedSaveTemplateDraft.mock.calls.map(([, intent]) => intent)).toStrictEqual(['publish'])
+    expect(mockedSaveTemplateLayouts.mock.calls.map(([, payload]) => payload.draftRevision)).toStrictEqual([2])
+  })
+
+  it('公開済みで「保存」を押すと、変えていなくても見せ方だけの保存を呼ぶ', async () => {
+    // Test intent: 「公開済みの見せ方で Fable が決めたこと」の「保存」の項（公開済みでは下書きと同じく今すぐ保存として新しい書き手で送る）を、変えずに「保存」を押したときに見せ方だけの保存が今の 3 キーで 1 回呼ばれ、下書きの保存が呼ばれないことで固定する（intent で書き手を選ぶ書き換えを見分ける）。
+    respondToLayoutsLikeServer(publishedTemplate)
+    renderEditor(publishedTemplate)
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    })
+
+    expect(mockedSaveTemplateDraft).not.toHaveBeenCalled()
+    expect(mockedSaveTemplateLayouts).toHaveBeenCalledTimes(1)
+    const payload = mockedSaveTemplateLayouts.mock.calls[0]?.[1]
+    expect({ draftRevision: payload?.draftRevision, layouts: payload?.layouts, defaultLayoutId: payload?.defaultLayoutId }).toStrictEqual({
+      draftRevision: 1,
+      layouts: [
+        { id: 'zz_table', name: 'わたしの卓用', base: { pattern: '02' } },
+        { id: 'aa_list', name: 'あの一覧', base: { pattern: '01' } }
+      ],
+      defaultLayoutId: 'aa_list'
+    })
+    expect(screen.getByText('保存しました。')).toBeTruthy()
+  })
+
+  it.each([['draft', false], ['published', false], ['deprecated', true]] as const)('%s のとき、「保存」の disabled は %s', (status, disabled) => {
+    // Test intent: 「公開済みの見せ方で Fable が決めたこと」の「保存」の項（非推奨版のときだけ押せない）と「配線で Fable が決めたこと」の「保存」も見せ方を書けるかの値で止める項と契約 C-37 を、3 つの状態の .disabled で固定する（押せる側も見る）。
+    renderEditor({ ...publishedTemplate, status })
+
+    expect((screen.getByRole('button', { name: '保存' }) as HTMLButtonElement).disabled).toBe(disabled)
   })
 })

@@ -3,6 +3,7 @@
 /node_modules/
 /tsconfig.tsbuildinfo
 /next-env.d.ts
+/public/pdfjs/
 # Next dev が自動生成する AI 向けファイルは、この package の成果物として追跡しない。
 /AGENTS.md
 /CLAUDE.md

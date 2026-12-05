@@ -6,11 +6,13 @@ import {
   HttpCode,
   HttpStatus,
   Param,
+  Patch,
   Post,
   Put,
   Req,
   UnauthorizedException,
-  UseGuards
+  UseGuards,
+  UseFilters
 } from '@nestjs/common'
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger'
 import { Request } from 'express'
@@ -23,12 +25,15 @@ import {
 } from './dto/create-character-sheet-template.dto'
 import { UpdateCharacterSheetTemplateDto } from './dto/update-character-sheet-template.dto'
 import { CharacterSheetTemplateService } from './character-sheet-template.service'
+import { PdfQuotaExceptionFilter } from './pdf/pdf-quota-exception'
+import type { CharacterSheetTemplateSaveResponse } from './layout/prepare-sheet-layouts'
 import { CharacterSheetTemplateEntity, CharacterSheetTemplateSummary } from './models/character-sheet-template.entity'
 
 @ApiTags('シートテンプレート')
 @ApiBearerAuth()
 @Controller('sheet-templates')
 @UseGuards(JwtAuthGuard)
+@UseFilters(PdfQuotaExceptionFilter)
 export class CharacterSheetTemplateController {
   constructor(private readonly service: CharacterSheetTemplateService) {}
 
@@ -37,7 +42,7 @@ export class CharacterSheetTemplateController {
   async create(
     @Body() dto: CreateCharacterSheetTemplateDto,
     @Req() req: Request
-  ): Promise<CharacterSheetTemplateEntity> {
+  ): Promise<CharacterSheetTemplateSaveResponse> {
     const user = this.extractAuthenticatedUser(req)
     return this.service.create(dto, user.discordUserId)
   }
@@ -81,9 +86,22 @@ export class CharacterSheetTemplateController {
     @Param() params: CharacterSheetTemplateIdParamDto,
     @Body() dto: UpdateCharacterSheetTemplateDto,
     @Req() req: Request
-  ): Promise<CharacterSheetTemplateEntity> {
+  ): Promise<CharacterSheetTemplateSaveResponse> {
     const user = this.extractAuthenticatedUser(req)
     return this.service.update(params.id, dto, user.discordUserId)
+  }
+
+  // Why: 同じ資源の保存経路をこの controller に置き、認証ヘルパを複製しない。
+  // DTO は PUT と共用し、whitelist が落とす前に DTO に宣言された 3 キー以外の同梱を service で 400 にできるようにする。
+  @Patch(':id/layouts')
+  @HttpCode(HttpStatus.OK)
+  async updateLayouts(
+    @Param() params: CharacterSheetTemplateIdParamDto,
+    @Body() dto: UpdateCharacterSheetTemplateDto,
+    @Req() req: Request
+  ): Promise<CharacterSheetTemplateSaveResponse> {
+    const user = this.extractAuthenticatedUser(req)
+    return this.service.updateLayouts(params.id, dto, user.discordUserId)
   }
 
   @Post(':id/fork')
@@ -91,7 +109,7 @@ export class CharacterSheetTemplateController {
   async fork(
     @Param() params: CharacterSheetTemplateIdParamDto,
     @Req() req: Request
-  ): Promise<CharacterSheetTemplateEntity> {
+  ): Promise<CharacterSheetTemplateSaveResponse> {
     const user = this.extractAuthenticatedUser(req)
     return this.service.fork(params.id, user.discordUserId)
   }

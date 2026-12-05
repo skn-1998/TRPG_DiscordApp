@@ -16,6 +16,8 @@ import {
 
 function createTemplate(fields: SheetField[]): CharacterSheetTemplateEntity {
   return {
+    layouts: [],
+    defaultLayoutId: null,
     templateId: 'template-1',
     name: 'テストテンプレート',
     version: '1.0.0',

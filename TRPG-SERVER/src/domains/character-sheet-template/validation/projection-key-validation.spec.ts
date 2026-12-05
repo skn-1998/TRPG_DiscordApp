@@ -12,6 +12,8 @@ describe('collectProjectionKeyErrors', () => {
     visibility: 'public',
     authorDiscordUserId: 'user-1',
     sections: [],
+    layouts: [],
+    defaultLayoutId: null,
     tables: [],
     settings: { rounding: 'floor' },
     draftRevision: 1

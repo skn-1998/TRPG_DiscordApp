@@ -1,22 +1,27 @@
 'use client'
 
-import { useCallback, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useMemo, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import { Alert, Button, Code, Group, Stack, Tabs, Text, TextInput } from '@mantine/core'
 import { IconAlertCircle, IconDice } from '@tabler/icons-react'
-import { evaluateTemplate } from '@trpg/sheet-engine'
+import { evaluateTemplate, isPartsRecordValue } from '@trpg/sheet-engine'
 import { buildFormValues } from '../../characterSheet/form-values'
 import { TemplateFormRenderer } from '../../characterSheet/TemplateFormRenderer'
 import type { CharacterSheetTemplateEntity, PreviewValues, SheetField } from '../types/v3'
 import { buildDicePreviewRequest, requestDicePreview } from '../utils/dicePreview'
 import { toSheetTemplate } from '../utils/v3Template'
 
-interface TemplatePreviewV3Props {
+type TemplatePreviewV3Props = {
   template: CharacterSheetTemplateEntity
-}
+} & (
+  | { values: PreviewValues; onValuesChange: Dispatch<SetStateAction<PreviewValues>> }
+  | { values?: never; onValuesChange?: never }
+)
 
-export function TemplatePreviewV3({ template }: TemplatePreviewV3Props) {
+export function TemplatePreviewV3({ template, values: controlledValues, onValuesChange }: TemplatePreviewV3Props) {
   const [activeSectionId, setActiveSectionId] = useState(template.sections[0]?.id ?? '')
-  const [values, setValues] = useState<PreviewValues>({})
+  const [localValues, setLocalValues] = useState<PreviewValues>({})
+  const values = controlledValues ?? localValues
+  const setValues = onValuesChange ?? setLocalValues
   const [rollingFieldUid, setRollingFieldUid] = useState<string | null>(null)
   const [rollFeedback, setRollFeedback] = useState<Record<string, { details?: string; error?: string }>>({})
   const sheetTemplate = useMemo(() => toSheetTemplate(template), [template])
@@ -59,10 +64,16 @@ export function TemplatePreviewV3({ template }: TemplatePreviewV3Props) {
   )
 
   const updateValue = useCallback((uid: string, value: unknown) => {
-    // 現状の TFR は primitive だけを渡すが onChange の契約は unknown なので、preview state の境界で絞る。
-    if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') return
-    setValues((current) => ({ ...current, [uid]: value }))
-  }, [])
+    const field = template.sections.flatMap((section) => section.fields).find((candidate) => candidate.uid === uid)
+    if (!field) return
+    if (value !== undefined && typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean' && !(field.type === 'list' && Array.isArray(value))) return
+    setValues((current) => {
+      const next = { ...current }
+      if (value === undefined) delete next[uid]
+      else next[uid] = value
+      return next
+    })
+  }, [setValues, template.sections])
 
   const rollField = async (field: Extract<SheetField, { type: 'roll' }>) => {
     if (rollingFieldUid !== null) return
@@ -172,6 +183,11 @@ export function TemplatePreviewV3({ template }: TemplatePreviewV3Props) {
         headingLevel={3}
         values={formValues}
         onChange={updateValue}
+        onPartsChange={(uid, part, value) => setValues((current) => {
+          const previous = current[uid]
+          const parts = isPartsRecordValue(previous) ? previous.parts : typeof previous === 'number' ? { base: previous } : {}
+          return { ...current, [uid]: { parts: { ...parts, [part]: value } } }
+        })}
         renderField={renderPreviewField}
       />
 

@@ -20,6 +20,7 @@ import {
   isFiniteNumberInput,
   readPartValue
 } from '../fields/renderer-value'
+import { renderViewFieldName, renderViewValue } from '../fields/SheetFieldView'
 import { isPresentablePartsKey } from '../parts-key-visibility'
 import styles from '../TemplateFormRenderer.module.css'
 
@@ -39,7 +40,8 @@ export function TableFieldLayout({
   onPartsChange,
   renderField,
   fieldConstraintMessages,
-  creationRollReroll
+  creationRollReroll,
+  view
 }: {
   fields: ReadonlyArray<TableFieldEntry>
   values: Record<string, unknown>
@@ -48,6 +50,7 @@ export function TableFieldLayout({
   renderField: FieldRendererProps['renderField']
   fieldConstraintMessages: ReadonlyMap<string, string>
   creationRollReroll: FieldRendererProps['creationRollReroll']
+  view?: FieldRendererProps['view']
 }) {
   const partColumns = buildTablePartColumns(fields)
 
@@ -81,6 +84,7 @@ export function TableFieldLayout({
               renderField={renderField}
               warning={fieldConstraintMessages.get(field.uid)}
               creationRollReroll={creationRollReroll}
+              view={view}
             />
           ))}
         </Table.Tbody>
@@ -99,7 +103,8 @@ function TableFieldRow({
   onPartsChange,
   renderField,
   warning,
-  creationRollReroll
+  creationRollReroll,
+  view
 }: {
   field: SheetField
   value: unknown
@@ -111,8 +116,38 @@ function TableFieldRow({
   renderField: FieldRendererProps['renderField']
   warning: string | undefined
   creationRollReroll: FieldRendererProps['creationRollReroll']
+  view?: FieldRendererProps['view']
 }) {
   const labelId = useId()
+
+  if (view !== undefined && isPartsScalarField(field)) {
+    const usesFreeformParts = field.parts === true
+    const declaredPartIds = new Set(usesFreeformParts ? [] : (field.partsKeys ?? []).map(({ id }) => id))
+
+    return (
+      <Table.Tr data-field-uid={field.uid} data-table-row-mode={usesFreeformParts ? 'parts-total' : 'parts'}>
+        <Table.Th id={labelId} scope="row" data-table-column="label">{renderViewFieldName(field, view)}</Table.Th>
+        {partColumns.map((column) => {
+          const isDeclared = declaredPartIds.has(column.id)
+          const partValue = isDeclared ? readPartValue(value, column.id) : ''
+          return (
+            <Table.Td
+              key={column.id}
+              data-table-column="part"
+              data-parts-key={column.id}
+              data-parts-declared={String(isDeclared)}
+            >
+              {isDeclared ? (partValue === '' ? '—' : String(partValue)) : null}
+            </Table.Td>
+          )
+        })}
+        <Table.Td data-table-column="total">
+          {renderViewValue(field, value, displayValue, trackMax, view, labelId)}
+          {renderFieldWarning(field.uid, warning)}
+        </Table.Td>
+      </Table.Tr>
+    )
+  }
 
   if (isPartsScalarField(field)) {
     const usesFreeformParts = field.parts === true
@@ -171,6 +206,7 @@ function TableFieldRow({
             renderField={renderField}
             warning={warning}
             creationRollReroll={creationRollReroll}
+            view={view}
           />
         </Table.Td>
       </Table.Tr>
@@ -179,7 +215,9 @@ function TableFieldRow({
 
   return (
     <Table.Tr data-field-uid={field.uid} data-table-row-mode="columns">
-      <Table.Th id={labelId} scope="row" data-table-column="label">{field.label}</Table.Th>
+      <Table.Th id={labelId} scope="row" data-table-column="label">
+        {view === undefined ? field.label : renderViewFieldName(field, view)}
+      </Table.Th>
       <Table.Td
         colSpan={partColumns.length > 0 ? partColumns.length + 1 : undefined}
         data-table-column="value"
@@ -194,6 +232,7 @@ function TableFieldRow({
           renderField={renderField}
           warning={warning}
           creationRollReroll={creationRollReroll}
+          view={view}
           labelledBy={labelId}
         />
       </Table.Td>

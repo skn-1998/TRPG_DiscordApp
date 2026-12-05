@@ -1,3 +1,5 @@
+import type { ListField } from '@trpg/sheet-engine'
+
 export function isFiniteNumberInput(value: string | number): value is number {
   return typeof value === 'number' && Number.isFinite(value)
 }
@@ -30,4 +32,12 @@ export function numberDisplayValue(raw: unknown): number | undefined {
     total += part
   }
   return Number.isFinite(total) ? total : undefined
+}
+
+export function visibleListItemFields(field: ListField) {
+  // roll / 入れ子 list は publish が閉じる（publish.ts:689-694）。relation / tag は publish を通るが、
+  // v1 の行 UI では未対応で、保存境界も input field として拒否するため scalar / track だけを列にする。
+  // computed は evaluated.rows が TFR へ配線されておらず表示値を取得できないため非描画とし、
+  // 値経路を接続する将来スライスで編集不能な評価値として追加する。
+  return field.itemFields.filter((itemField) => itemField.type === 'track' || itemField.type === 'scalar')
 }

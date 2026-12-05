@@ -2,6 +2,7 @@ import type { SheetTemplate } from '@trpg/sheet-engine'
 import type { CharacterSheetTemplateEntity } from '../models/character-sheet-template.entity'
 
 export function toEngineTemplate(template: CharacterSheetTemplateEntity): SheetTemplate {
+  // Boundary: engine の publish/materialize はレイアウトを評価しないため、layouts と defaultLayoutId は許可リストへ入れない。
   const engineTemplate = {
     templateId: template.templateId,
     name: template.name,

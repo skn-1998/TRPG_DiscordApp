@@ -167,6 +167,7 @@ describe('AppModule', () => {
       'CharacterSheetTemplateController',
       'DicePreviewController',
       'DiscordController',
+      'PdfLayoutController',
       'PerformanceDashboardController',
       'UserController'
     ])

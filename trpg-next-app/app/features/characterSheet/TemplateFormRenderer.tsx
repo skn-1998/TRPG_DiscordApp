@@ -12,6 +12,7 @@ import {
 } from '@trpg/sheet-engine'
 import { useMemo, type ReactNode } from 'react'
 import type { CreationRollReroll as CreationRollRerollOptions } from './fields/FieldRenderer'
+import type { SheetViewOptions } from './fields/SheetFieldView'
 import { FieldLayout } from './layouts/FieldLayout'
 
 export type { CreationRollReroll } from './fields/FieldRenderer'
@@ -49,6 +50,8 @@ interface TemplateFormRendererProps {
    * かつ内部の描画関数群へ 2 本ではなく 1 本の引数として通せるため。
    */
   creationRollReroll?: CreationRollRerollOptions
+  /** 表示専用の項目、順序、文字設定。評価は常にテンプレート全体で行う。 */
+  view?: SheetViewOptions
 }
 
 type RenderFieldEntry = {
@@ -66,21 +69,28 @@ export function TemplateFormRenderer({
   onPartsChange,
   headingLevel = 2,
   renderField,
-  creationRollReroll
+  creationRollReroll,
+  view
 }: TemplateFormRendererProps) {
   const blockHeadingLevel = headingLevel === 2 ? 3 : 4
   const annotationRuntime = useMemo(
     () => evaluateAnnotationRuntime(template, values),
     [template, values]
   )
+  const sectionIndexes = view?.sectionIndexes ?? template.sections.map((_, sectionIndex) => sectionIndex)
   return (
     <Stack gap="lg">
-      {template.sections.map((section, sectionIndex) => {
-        if (section.fields.length === 0) return null
+      {sectionIndexes.map((sectionIndex) => {
+        const section = template.sections[sectionIndex]
+        if (section === undefined || section.fields.length === 0) return null
 
         const layout = resolveSectionLayout(section.layout)
         const annotations = annotationRuntime.sections[sectionIndex]
         const fields = buildRenderFieldEntries(section.fields, annotations, template, values)
+        // Invariant: 外すのは buildRenderFieldEntries の後・描く直前。fieldIndex はひな形の添字のまま（block の対応を保つ）で、評価は上の 1 回のまま。
+        const renderedFields = view !== undefined && view.showHidden !== true
+          ? fields.filter(({ field }) => !view.hiddenFieldUids?.has(field.uid))
+          : fields
         const fieldConstraintMessages = buildFieldConstraintMessages(annotations)
 
         return (
@@ -90,7 +100,7 @@ export function TemplateFormRenderer({
             {annotations.blockIds.length > 0
               ? renderBlockGroups(
                 section,
-                fields,
+                renderedFields,
                 layout,
                 values,
                 onChange,
@@ -99,11 +109,12 @@ export function TemplateFormRenderer({
                 annotations,
                 fieldConstraintMessages,
                 blockHeadingLevel,
-                creationRollReroll
+                creationRollReroll,
+                view
               )
               : (
                 <FieldLayout
-                  fields={fields}
+                  fields={renderedFields}
                   layout={layout}
                   values={values}
                   onChange={onChange}
@@ -111,6 +122,7 @@ export function TemplateFormRenderer({
                   renderField={renderField}
                   fieldConstraintMessages={fieldConstraintMessages}
                   creationRollReroll={creationRollReroll}
+                  view={view}
                 />
               )}
           </Stack>
@@ -131,7 +143,8 @@ function renderBlockGroups(
   annotations: SectionAnnotationRuntime,
   fieldConstraintMessages: ReadonlyMap<string, string>,
   blockHeadingLevel: 3 | 4,
-  creationRollReroll: TemplateFormRendererProps['creationRollReroll']
+  creationRollReroll: TemplateFormRendererProps['creationRollReroll'],
+  view: TemplateFormRendererProps['view']
 ) {
   const blockLabels = new Map<string, string>()
   for (const block of section.blocks ?? []) {
@@ -161,6 +174,7 @@ function renderBlockGroups(
             renderField={renderFieldOverride}
             fieldConstraintMessages={fieldConstraintMessages}
             creationRollReroll={creationRollReroll}
+            view={view}
           />
         )
         : null}
@@ -195,6 +209,7 @@ function renderBlockGroups(
                 renderField={renderFieldOverride}
                 fieldConstraintMessages={fieldConstraintMessages}
                 creationRollReroll={creationRollReroll}
+                view={view}
               />
             </Stack>
           )

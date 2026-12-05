@@ -1,3 +1,5 @@
+import type { SheetLayout } from '@trpg/sheet-engine'
+
 export type SheetTemplateStatus = 'draft' | 'published' | 'deprecated'
 
 export type SheetTemplateVisibility = 'private' | 'unlisted' | 'public'
@@ -35,6 +37,9 @@ export interface CharacterSheetTemplateEntity {
   forkedFrom?: SheetTemplateForkedFrom
   license?: string
   sections: SheetTemplateSection[]
+  // Boundary: layouts は engine の SheetLayout を直接使い、保存直前の shape と内容は layout/ の prepare が検査する。
+  layouts: SheetLayout[]
+  defaultLayoutId: string | null
   tables: SheetTemplateTable[]
   settings: SheetTemplateSettings
   draftRevision: number

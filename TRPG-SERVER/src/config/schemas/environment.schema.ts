@@ -7,6 +7,8 @@ export interface EnvironmentSchema {
   // サーバー設定
   NODE_ENV: 'development' | 'production' | 'test'
   PORT: number
+  SHEET_IMAGE_STORAGE_ROOT?: string
+  PLAYWRIGHT_BROWSERS_PATH?: string
 
   // Discord設定
   TOKEN: string

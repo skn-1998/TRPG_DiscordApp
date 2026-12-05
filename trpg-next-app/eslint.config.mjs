@@ -28,6 +28,10 @@ export default defineConfig([
                 'DicePreviewResponse',
                 'DiscordGuildWire',
                 'DiscordGuildsPayloadWire',
+                'DiscordSheetDraft',
+                'PdfAssetResponse',
+                'PdfLayoutRevisionResponse',
+                'PreparePdfLayoutRequest',
                 'RerollCreationRollResultWire',
                 'RollOnCreateResultWire',
                 'SaveCharacterSheetResultWire',
@@ -108,5 +112,5 @@ export default defineConfig([
       ]
     }
   },
-  globalIgnores(['.next/**', 'coverage/**', 'next-env.d.ts'])
+  globalIgnores(['.next/**', 'coverage/**', 'next-env.d.ts', 'public/pdfjs/**'])
 ])

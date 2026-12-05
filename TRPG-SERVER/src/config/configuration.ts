@@ -39,6 +39,7 @@ export const generateAppConfig = () => {
   const env = getValidatedEnvironment()
 
   return {
+    sheetImage: { storageRoot: env.SHEET_IMAGE_STORAGE_ROOT ?? '.private/sheet-images', browserPath: env.PLAYWRIGHT_BROWSERS_PATH },
     // アプリケーション設定
     app: {
       environment: env.NODE_ENV,
