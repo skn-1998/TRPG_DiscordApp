@@ -34,7 +34,7 @@ export class ResourceDeltaHandler extends ButtonInteractionHandler {
     await interaction.deferUpdate()
 
     try {
-      const character = await this.characterService.findByChannelId(parsed.channelId)
+      const character = await this.characterService.findLegacyHubByChannelId(parsed.channelId)
       if (character === null) {
         await interaction.followUp({ content: '❌ 該当エントリなし', flags: MessageFlags.Ephemeral })
         return

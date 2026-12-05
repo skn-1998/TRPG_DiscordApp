@@ -115,6 +115,7 @@ export interface CharacterUpdateCompletedEvent {
  * on:   discord/events/handlers/discord.thread.create.requested
  */
 export interface DiscordThreadCreateRequestedEvent {
+  splitSelection?: { interactionId: string; generation: number }
   character: CharacterEntity
   channelId: string
   guildId: string
@@ -240,6 +241,9 @@ export interface CharacterEditErrorOccurredEvent {
 // ============================================================================
 
 export type EventMap = {
+  'discord.sheet.publication.accepted': { characterId: string; owner: string }
+  'character.sheet.values.saved': { characterId: string; owner: string }
+  'character.sheet.template.changed': { templateId: string }
   // Character Events
   'character.creation.requested': CharacterCreationRequestedEvent
   'character.creation.completed': CharacterCreationCompletedEvent

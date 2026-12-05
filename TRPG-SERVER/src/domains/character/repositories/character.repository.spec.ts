@@ -354,7 +354,7 @@ describe('CharacterRepository', () => {
       )
 
       expect(model.findOneAndUpdate).toHaveBeenCalledWith(
-        { characterId: 'c1', 'hub.status': 'publishing', 'hub.opId': 'op-1' },
+        { characterId: 'c1', discordSheet: { $exists: false }, 'hub.status': 'publishing', 'hub.opId': 'op-1' },
         {
           $set: {
             'hub.status': 'active',
@@ -492,7 +492,7 @@ describe('CharacterRepository', () => {
 
       const result = await repository.removeForOwner('c1', 'owner-1')
 
-      expect(model.findOneAndDelete).toHaveBeenCalledWith({ characterId: 'c1', discordUserId: 'owner-1' })
+      expect(model.findOneAndDelete).toHaveBeenCalledWith({ characterId: 'c1', discordUserId: 'owner-1', 'discordSheet.schemaVersion': { $exists: false } })
       expect(result).toBe(deleted)
     })
   })
@@ -699,19 +699,20 @@ describe('CharacterRepository', () => {
 
       const result = await repository.remove('c1')
 
-      expect(model.findOneAndDelete).toHaveBeenCalledWith({ characterId: 'c1' })
+      expect(model.findOneAndDelete).toHaveBeenCalledWith({ characterId: 'c1', 'discordSheet.schemaVersion': { $exists: false } })
       expect(result).toBe(removed)
     })
   })
 
   describe('removeByChannelId', () => {
-    it('discordChannelId 条件で deleteOne を呼ぶ（戻り値なし）', async () => {
-      const query = createQuery({ deletedCount: 1 })
-      model.deleteOne.mockReturnValue(query)
+    it('対象のIDとチャンネルを照合して共通の削除を呼ぶ', async () => {
+      const query = createQuery({ characterId: 'c1' })
+      model.findOne.mockReturnValue(query)
+      model.findOneAndDelete.mockReturnValue(createQuery({ characterId: 'c1' }))
 
       const result = await repository.removeByChannelId('ch1')
 
-      expect(model.deleteOne).toHaveBeenCalledWith({ discordChannelId: 'ch1' })
+      expect(model.findOneAndDelete).toHaveBeenCalledWith({ characterId: 'c1', discordChannelId: 'ch1', 'discordSheet.schemaVersion': { $exists: false } })
       expect(query.exec).toHaveBeenCalledTimes(1)
       expect(result).toBeUndefined()
     })

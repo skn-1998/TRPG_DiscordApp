@@ -3,7 +3,10 @@ import { ButtonInteraction, MessageFlags } from 'discord.js'
 import { CharacterService } from '../../../../domains/character/character.service'
 import { ButtonInteractionHandler } from '../../../interactions/handlers/base/interaction-handler.base'
 import { DiceRollLogicService } from '../../../services/dice/dice-roll-logic.service'
-import { postRollResultToParentChannel } from '../adapters/parent-channel-result.adapter'
+import {
+  postRollResultToParentChannel,
+  resolveRollResultParentChannel
+} from '../adapters/parent-channel-result.adapter'
 import { RollPaletteCustomId } from '../custom-id'
 
 @Injectable()
@@ -29,7 +32,7 @@ export class RollPaletteHandler extends ButtonInteractionHandler {
     await interaction.deferUpdate()
 
     try {
-      const character = await this.characterService.findByChannelId(parsed.channelId)
+      const character = await this.characterService.findLegacyHubByChannelId(parsed.channelId)
       const entry = character?.palette?.find((candidate) => candidate.key === parsed.key)
       if (entry === undefined || entry.kind !== 'roll') {
         await interaction.followUp({ content: '❌ 該当エントリなし', flags: MessageFlags.Ephemeral })
@@ -51,24 +54,12 @@ export class RollPaletteHandler extends ButtonInteractionHandler {
         return
       }
 
-      try {
-        await this.diceRollLogicService.saveCustomDiceRollHistory(
-          interaction,
-          parsed.channelId,
-          result,
-          character?.gameSystemId || 'custom'
-        )
-      } catch (error) {
-        this.logger.error(`Failed to save palette roll history: ${interaction.customId}`, error)
-      }
-
-      const posted = await postRollResultToParentChannel(interaction, result.details || entry.label, this.logger)
-      if (!posted) {
-        await interaction.followUp({
-          content: '❌ 結果を親チャンネルへ送信できませんでした。',
-          flags: MessageFlags.Ephemeral
-        })
-      }
+      const parent = await resolveRollResultParentChannel(interaction, this.logger)
+      const delivery = postRollResultToParentChannel(interaction, parent, result.details || entry.label, this.logger)
+      const history = this.diceRollLogicService
+        .saveCustomDiceRollHistory(interaction, parsed.channelId, result, character?.gameSystemId || 'custom')
+        .catch((error) => this.logger.error(`Failed to save palette roll history: ${interaction.customId}`, error))
+      await Promise.all([delivery, history])
     } catch (error) {
       this.logger.error(`Failed to execute palette roll: ${interaction.customId}`, error)
       await interaction.followUp({ content: '❌ ロール処理に失敗しました。', flags: MessageFlags.Ephemeral })

@@ -46,6 +46,19 @@ export class DiceRollService {
    * ダイスロールテキストを作成する
    * @param createDiceRollTextDto ダイスロールテキスト作成DTO
    */
+  findSplitRoll(interactionId: string) { return this.diceRollTextRepository.findInteraction(interactionId) }
+
+  async saveSplitRoll(interactionId: string, characterId: string, parentId: string, actorId: string,
+    notation: string, label: string, createdAt: Date, result: { total: number; details: string }) {
+    const row = await this.diceRollTextRepository.saveInteraction(interactionId, {
+      textId: uuidv4(), characterId, discordChannelId: parentId, userId: actorId, diceRoll: notation, diceExpression: notation,
+      reason: label, result: result.total, text: result.details || label, resultDetails: result.details, createdAt
+    })
+    await this.diceRollChannelRepository.addTextId(parentId, row.textId)
+    await this.diceRollChannelRepository.addCharacterId(parentId, characterId)
+    return row
+  }
+
   async createText(createDiceRollTextDto: DiceRollTextInputDto): Promise<DiceRollText> {
     // チャンネルを取得または作成
     // const channel = await this.createOrGetChannel({

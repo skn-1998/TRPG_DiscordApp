@@ -7,6 +7,8 @@ import { SheetMaterializerService } from './sheet-materializer.service'
 
 describe('CharacterInstantiationService', () => {
   const template: CharacterSheetTemplateEntity = {
+    layouts: [],
+    defaultLayoutId: null,
     templateId: 'template-1',
     status: 'published',
     version: '1.0.0',
@@ -285,6 +287,16 @@ describe('CharacterInstantiationService', () => {
       item: materialized.projection.item,
       description: materialized.projection.description,
       hub: { status: 'none' },
+      discordSheet: expect.objectContaining({
+        schemaVersion: 1,
+        publicationId: expect.stringMatching(/^[A-Za-z0-9_-]+$/),
+        publicationState: 'unpublished',
+        publicationVersion: 0,
+        settingsRevision: 0,
+        actionGeneration: 0,
+        viewMessage: { state: 'none' },
+        controlDelivery: { state: 'none' }
+      }),
       appliedInteractionIds: []
     })
 

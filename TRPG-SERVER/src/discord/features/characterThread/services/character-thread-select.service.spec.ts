@@ -3,7 +3,6 @@ import { createMockSelectMenuInteraction } from '@discord-test-utils'
 import { CharacterThreadSelectService } from './character-thread-select.service'
 import { TypedEventService } from 'src/core/events/typed-event.service'
 import { CharacterService } from 'src/domains/character/character.service'
-import { CHARACTER_CHANNEL_BINDING_REQUIRED_MESSAGE } from './character-channel-binding.util'
 
 // キャラクタースレッド選択メニューのルーター。
 // execute は isStringSelectMenu ガード → customId による分岐振り分け（create/flexible-dice）
@@ -11,7 +10,7 @@ import { CHARACTER_CHANNEL_BINDING_REQUIRED_MESSAGE } from './character-channel-
 // interaction の各応答メソッド）はモックし、ルーティング・主要分岐・純 private を検証する。
 // showModal の Builder はグローバルモックを使い、送信ハンドラが読む field の customId 契約だけを検証する。
 type TypedEventMock = { emit: jest.Mock }
-type CharacterServiceMock = { findOne: jest.Mock }
+type CharacterServiceMock = { findOne: jest.Mock; splitStateForOwner: jest.Mock }
 
 describe('CharacterThreadSelectService', () => {
   let typedEventService: TypedEventMock
@@ -22,7 +21,7 @@ describe('CharacterThreadSelectService', () => {
     jest.clearAllMocks()
     jest.spyOn(console, 'log').mockImplementation(() => undefined)
     typedEventService = { emit: jest.fn().mockResolvedValue(undefined) }
-    characterService = { findOne: jest.fn().mockResolvedValue(null) }
+    characterService = { findOne: jest.fn().mockResolvedValue(null), splitStateForOwner: jest.fn().mockResolvedValue({ bindingGeneration: 0, publicationState: 'unpublished' }) }
     service = new CharacterThreadSelectService(
       typedEventService as unknown as TypedEventService,
       characterService as unknown as CharacterService
@@ -119,7 +118,7 @@ describe('CharacterThreadSelectService', () => {
     const buildInteraction = () =>
       createMockSelectMenuInteraction({
         customId: 'character-thread-create-select',
-        values: ['char-100']
+        values: ['split:char-100']
       })
 
     it('character が見つからない場合は editReply でエラー通知し emit しない', async () => {
@@ -185,31 +184,22 @@ describe('CharacterThreadSelectService', () => {
       )
     })
 
-    it('materialized かつ discordChannelId 未紐付けは defer・所有者通過後に拒否リテラルで応答し、進捗表示も emit もしない', async () => {
-      // Arrange: 所有者一致・sheet あり(materialized)・discordChannelId 空(未紐付け)
+    it('Webで作成した新規キャラは実行チャンネルで初回案内を開始できる', async () => {
       const interaction = buildInteraction()
-      const ownerId = interaction.user.id
-      characterService.findOne.mockResolvedValue({
-        characterName: 'Hero',
-        discordUserId: ownerId,
-        discordChannelId: '',
-        sheet: { templateId: 'tpl', templateVersion: '1', revision: 1, values: {} }
-      })
-
-      // Act
+      characterService.findOne.mockResolvedValue({ characterId: 'char-100', characterName: '新規', discordUserId: interaction.user.id,
+        discordChannelId: '', sheet: { templateId: 'tpl', templateVersion: '1', revision: 1, values: {} } })
       await service.execute(interaction)
+      expect(typedEventService.emit).toHaveBeenCalledWith('discord.thread.create.requested', expect.objectContaining({
+        channelId: interaction.channel!.id, splitSelection: { interactionId: interaction.id, generation: 0 }
+      }))
+    })
 
-      // Assert: defer → 所有者通過 → 拒否リテラル（components:[]）で応答して打ち切る
-      expect(interaction.deferUpdate).toHaveBeenCalledTimes(1)
-      expect(interaction.editReply).toHaveBeenCalledWith({
-        content: CHARACTER_CHANNEL_BINDING_REQUIRED_MESSAGE,
-        components: []
-      })
-      // 進捗表示は出さない・emit しない
-      expect(interaction.editReply).not.toHaveBeenCalledWith(
-        expect.objectContaining({ content: expect.stringContaining('作成中') })
-      )
+    it('旧メニューの選択値からスレッドを作成しない', async () => {
+      const interaction = createMockSelectMenuInteraction({ customId: 'character-thread-create-select', values: ['char-100'] })
+      characterService.findOne.mockResolvedValue({ characterId: 'char-100', discordUserId: interaction.user.id })
+      await service.execute(interaction)
       expect(typedEventService.emit).not.toHaveBeenCalled()
+      expect(interaction.editReply).toHaveBeenCalledWith(expect.objectContaining({ components: [] }))
     })
 
     it('materialized かつ discordChannelId 紐付け済みは作成中表示後にスレッド作成イベントを emit する', async () => {

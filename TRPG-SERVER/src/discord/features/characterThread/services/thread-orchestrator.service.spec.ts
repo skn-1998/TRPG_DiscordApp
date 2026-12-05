@@ -1,4 +1,5 @@
 import { Test } from '@nestjs/testing'
+import { SplitGuideWorker } from '../../characterSheet/services/split-guide.worker'
 import { ThreadOrchestratorService } from './thread-orchestrator.service'
 import { ThreadManagerService } from './thread-manager.service'
 import { CharacterEmbedService } from './character-embed.service'
@@ -30,7 +31,7 @@ describe('ThreadOrchestratorService', () => {
       | 'postAbilityRollButtons'
     >
   >
-  let characterService: jest.Mocked<Pick<CharacterService, 'update' | 'findOne'>>
+  let characterService: jest.Mocked<Pick<CharacterService, 'update' | 'findOne' | 'splitStateForOwner' | 'recordSplitThread'>>
   let typedEventService: jest.Mocked<Pick<TypedEventService, 'emit'>>
 
   const buildCharacter = (overrides: Record<string, unknown> = {}) =>
@@ -71,6 +72,8 @@ describe('ThreadOrchestratorService', () => {
       postAbilityRollButtons: jest.fn().mockResolvedValue(undefined)
     }
     characterService = {
+      splitStateForOwner: jest.fn(),
+      recordSplitThread: jest.fn().mockResolvedValue(true),
       update: jest.fn().mockResolvedValue(undefined),
       findOne: jest.fn()
     }
@@ -81,6 +84,7 @@ describe('ThreadOrchestratorService', () => {
     const moduleRef = await Test.createTestingModule({
       providers: [
         ThreadOrchestratorService,
+        { provide: SplitGuideWorker, useValue: { wake: jest.fn() } },
         { provide: ThreadManagerService, useValue: threadManager },
         { provide: CharacterEmbedService, useValue: characterEmbed },
         { provide: ThreadInteractionService, useValue: threadInteraction },
@@ -93,6 +97,18 @@ describe('ThreadOrchestratorService', () => {
   })
 
   describe('handleThreadCreateRequest', () => {
+    it('所有者のWeb新規キャラは初回実行の親に新規スレッドを紐付ける', async () => {
+      const character = buildCharacter({ characterId: 'new', discordUserId: 'creator-1', discordChannelId: '',
+        discordThreadId: undefined, sheet: { templateId: 'tpl', templateVersion: '1', revision: 1, values: {} } })
+      characterService.splitStateForOwner.mockResolvedValue({ publicationState: 'unpublished', bindingGeneration: 0 } as never)
+      threadManager.createCharacterThread.mockResolvedValue({ success: true, threadId: 'created' } as never)
+      await service.handleThreadCreateRequest(buildPayload({ character, source: 'character-thread-select',
+        splitSelection: { interactionId: 'select', generation: 0 } }))
+      expect(characterService.recordSplitThread).toHaveBeenCalledWith('new', 'creator-1', {
+        interactionId: 'select', generation: 0, guildId: 'guild-1', parentId: 'channel-1', threadId: 'created'
+      })
+    })
+
     it('legacy-unpinned: スレッド作成→キャラ更新→取得→表示投稿→インタラクティブ要素投稿を順に委譲する', async () => {
       // Arrange
       const character = buildCharacter()

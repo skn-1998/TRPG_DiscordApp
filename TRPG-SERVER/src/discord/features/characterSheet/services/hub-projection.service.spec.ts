@@ -127,6 +127,8 @@ describe('HubProjectionService', () => {
       resolvedResourceValues: undefined
     })
     const template: CharacterSheetTemplateEntity = {
+      layouts: [],
+      defaultLayoutId: null,
       templateId: 'template-1',
       status: 'published',
       version: '1.0.0',

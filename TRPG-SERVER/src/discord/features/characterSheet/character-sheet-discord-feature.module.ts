@@ -1,65 +1,52 @@
 import { Module, OnModuleInit } from '@nestjs/common'
+import { DiceRollModule } from '../../../domains/dice-roll/dice-roll.module'
+import { SplitRollService } from './services/split-roll.service'
 import { CharacterModule } from '../../../domains/character/character.module'
 import { CharacterSheetModule } from '../../../features/character-sheet/character-sheet.module'
 import { InteractionRegistryModule } from '../../interactions/registry/interaction-registry.module'
 import { InteractionRegistryService } from '../../interactions/registry/interaction-registry.service'
 import { DiceServicesModule } from '../../services/dice/dice-services.module'
 import { DiscordIntegrationModule } from '../../application/discord-integration.module'
-import { HubDiscordGateway } from './adapters/hub-discord.gateway'
-import { HubDiscordViewBuilder } from './adapters/hub-discord-view.builder'
-import { HubGroupBrowserNavigationHandler } from './handlers/hub-group-browser-navigation.handler'
-import { HubGroupSelectHandler } from './handlers/hub-group-select.handler'
-import { HubPanelNavigationHandler } from './handlers/hub-panel-navigation.handler'
-import { ResourceDeltaHandler } from './handlers/resource-delta.handler'
-import { RollPaletteHandler } from './handlers/roll-palette.handler'
-import { HubProjectionService } from './services/hub-projection.service'
-import { HubPublicationService } from './services/hub-publication.service'
-import { HubRefreshWorker } from './services/hub-refresh.worker'
-import { HubThreadEventListener } from './services/hub-thread-event.listener'
+import { SplitPanelInteractions, SplitPanelButtonHandler, SplitPanelSelectHandler } from './handlers/split-panel.handler'
+import { SplitGuideWorker } from './services/split-guide.worker'
+import { SplitThreadEvents } from './services/split-thread-events.service'
+import { SplitMetadataWorker } from './services/split-metadata.worker'
+import { SplitPublicationDelivery } from './services/split-publication-delivery'
+import { SplitCleanupWorker } from './services/split-cleanup.worker'
 
 @Module({
   imports: [
     CharacterModule,
     CharacterSheetModule,
     DiceServicesModule,
+    DiceRollModule,
     DiscordIntegrationModule,
     InteractionRegistryModule
   ],
   providers: [
-    RollPaletteHandler,
-    ResourceDeltaHandler,
-    HubGroupSelectHandler,
-    HubPanelNavigationHandler,
-    HubGroupBrowserNavigationHandler,
-    HubDiscordGateway,
-    HubDiscordViewBuilder,
-    HubProjectionService,
-    HubPublicationService,
-    HubRefreshWorker,
-    HubThreadEventListener
+    SplitPanelInteractions,
+    SplitRollService,
+    SplitPanelButtonHandler,
+    SplitPanelSelectHandler,
+    SplitGuideWorker,
+    SplitThreadEvents,
+    SplitMetadataWorker,
+    SplitPublicationDelivery,
+    SplitCleanupWorker
   ],
-  exports: [HubPublicationService]
+  exports: [SplitGuideWorker]
 })
 export class CharacterSheetDiscordFeatureModule implements OnModuleInit {
   constructor(
     private readonly interactionRegistry: InteractionRegistryService,
-    private readonly rollPaletteHandler: RollPaletteHandler,
-    private readonly resourceDeltaHandler: ResourceDeltaHandler,
-    private readonly hubGroupSelectHandler: HubGroupSelectHandler,
-    private readonly hubPanelNavigationHandler: HubPanelNavigationHandler,
-    private readonly hubGroupBrowserNavigationHandler: HubGroupBrowserNavigationHandler,
-    private readonly hubPublicationService: HubPublicationService,
-    private readonly hubRefreshWorker: HubRefreshWorker
+    private readonly splitButton: SplitPanelButtonHandler,
+    private readonly splitSelect: SplitPanelSelectHandler
   ) {}
 
   onModuleInit(): void {
     this.interactionRegistry.registerHandlers([
-      this.rollPaletteHandler,
-      this.resourceDeltaHandler,
-      this.hubGroupSelectHandler,
-      this.hubPanelNavigationHandler,
-      this.hubGroupBrowserNavigationHandler
+      this.splitButton,
+      this.splitSelect
     ])
-    this.hubPublicationService.connectRefreshWorker(this.hubRefreshWorker)
   }
 }

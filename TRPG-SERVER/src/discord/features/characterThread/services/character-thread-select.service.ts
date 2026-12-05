@@ -7,15 +7,11 @@ import {
   TextInputBuilder,
   TextInputStyle,
   ActionRowBuilder,
-  MessageFlags
+  MessageFlags, PermissionFlagsBits
 } from 'discord.js'
 import { TypedEventService } from 'src/core/events/typed-event.service'
 import { EVENT_NAMES } from 'src/events/contracts'
 import { CharacterService } from 'src/domains/character/character.service'
-import {
-  CHARACTER_CHANNEL_BINDING_REQUIRED_MESSAGE,
-  isMaterializedWithoutChannel
-} from './character-channel-binding.util'
 import { FLEXIBLE_DICE_PARAM_CUSTOM_ID_PATTERN } from '../custom-id'
 
 @Injectable()
@@ -253,7 +249,22 @@ export class CharacterThreadSelectService {
       await interaction.deferUpdate()
 
       // キャラクター情報を取得
-      const character = await this.characterService.findOne(selectedCharacterId)
+      if (selectedCharacterId.startsWith('rebind:')) {
+        const thread = interaction.channel
+        const mayUse = thread?.isThread() && thread.parentId && interaction.memberPermissions?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessagesInThreads])
+        const selected = mayUse && await this.characterService.selectRebindTarget(selectedCharacterId.slice(7), interaction.user.id,
+          { guildId: thread.guildId, parentId: thread.parentId!, threadId: thread.id },
+          thread.ownerId === interaction.user.id || !!interaction.memberPermissions?.has(PermissionFlagsBits.ManageThreads))
+        await interaction.editReply({ content: selected ? 'このスレッドを候補に保存しました。Webのキャラクター表示設定で送信先を確認して切り替えてください。' :
+          'このスレッドを掲載先の候補にできません。所有者・スレッドの権限・切替状況を確認してください。', components: [] })
+        return
+      }
+      if (!selectedCharacterId.startsWith('split:')) {
+        await interaction.editReply({ content: 'この選択は終了しました。/create-character-thread で現在の候補を開いてください。', components: [] })
+        return
+      }
+      const characterId = selectedCharacterId.slice(6)
+      const character = await this.characterService.findOne(characterId)
 
       if (!character) {
         await interaction.editReply({
@@ -272,17 +283,11 @@ export class CharacterThreadSelectService {
         return
       }
 
-      // 同じ述語の3適用点（L1）: ユーザーへ拒否理由を返す。
-      if (isMaterializedWithoutChannel(character)) {
-        // AI.discord.md の通知規則では新規コードは respondEphemeralError を使うが、ここは components: [] で
-        // セレクトメニューを剥がす必要があり util では表現できないため直接 editReply する。
-        await interaction.editReply({
-          content: CHARACTER_CHANNEL_BINDING_REQUIRED_MESSAGE,
-          components: []
-        })
+      const state = await this.characterService.splitStateForOwner(characterId, interaction.user.id)
+      if (!state || state.publicationState !== 'unpublished' || state.binding || character.discordThreadId) {
+        await interaction.editReply({ content: 'このキャラクターには初回の分離表示を作成できません。', components: [] })
         return
       }
-
       // 作成中メッセージを表示
       await interaction.editReply({
         content: `🔄 ${character.characterName}のスレッドを作成中...`,
@@ -297,6 +302,7 @@ export class CharacterThreadSelectService {
         creatorId: interaction.user.id,
         displayType: 'enhanced',
         source: 'character-thread-select',
+        splitSelection: { interactionId: interaction.id, generation: state.bindingGeneration },
         timestamp: new Date()
       })
 

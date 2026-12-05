@@ -1,5 +1,6 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose'
 import { Document } from 'mongoose'
+import type { DiscordSheetPublication } from '@trpg/api-contract'
 import { AttributeSection } from '../../../core/types/attribute.types'
 import { CharacterHub, CharacterPaletteEntry, CharacterSheetState, CharacterTemplatePin } from './character.entity'
 
@@ -66,6 +67,9 @@ export class Character {
   @Prop({ type: Object, required: false })
   hub?: CharacterHub
 
+  @Prop({ type: Object, select: false, required: false })
+  discordSheet?: DiscordSheetPublication
+
   @Prop({
     type: [String],
     required: false,
@@ -87,6 +91,12 @@ export type UpdatePrimary = 'status' | 'parameter' | 'skill'
  * キャラクタースキーマファクトリ
  */
 export const CharacterSchema = SchemaFactory.createForClass(Character)
+CharacterSchema.index({ 'discordSheet.publicationId': 1 }, { unique: true, sparse: true })
+CharacterSchema.index({ 'discordSheet.reservedThreadIds': 1 }, { unique: true,
+  partialFilterExpression: { 'discordSheet.schemaVersion': 1, 'discordSheet.reservedThreadIds': { $type: 'array' } } })
+CharacterSchema.index({ 'discordSheet.binding.threadId': 1 }, { sparse: true })
+CharacterSchema.index({ 'discordSheet.pendingRolls._id': 1 }, { sparse: true })
+CharacterSchema.index({ 'discordSheet.pendingDeltas._id': 1 }, { sparse: true })
 
 /**
  * キャラクターモデル名

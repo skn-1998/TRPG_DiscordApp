@@ -1,4 +1,5 @@
 import { HttpException, Injectable, UnprocessableEntityException } from '@nestjs/common'
+import { randomBytes } from 'node:crypto'
 import { CharacterIdService } from '../../../domains/character/services/character-id.service'
 import { CharacterRepository } from '../../../domains/character/repositories/character.repository'
 import type { MaterializedCharacterEntity } from '../../../domains/character/models/character.entity'
@@ -71,6 +72,19 @@ export class CharacterInstantiationService {
       item: materialized.projection.item,
       description: materialized.projection.description,
       hub: { status: 'none' },
+      discordSheet: {
+        schemaVersion: 1,
+        publicationId: randomBytes(16).toString('base64url'),
+        publicationState: 'unpublished',
+        publicationVersion: 0,
+        operationFenceVersion: 0,
+        bindingGeneration: 0,
+        settingsRevision: 0,
+        actionGeneration: 0,
+        nextSnapshotNumber: 1,
+        viewMessage: { state: 'none' },
+        controlDelivery: { state: 'none' }
+      },
       appliedInteractionIds: []
     }
     const character = await this.characterRepository.createMaterializedCharacter(entity)

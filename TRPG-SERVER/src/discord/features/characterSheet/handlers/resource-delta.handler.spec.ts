@@ -10,14 +10,14 @@ import type { HubRefreshWorker } from '../services/hub-refresh.worker'
 
 describe('ResourceDeltaHandler', () => {
   const channelId = '123456789012345678'
-  let characterService: { findByChannelId: jest.Mock }
+  let characterService: { findLegacyHubByChannelId: jest.Mock }
   let operationService: { applyResourceDelta: jest.Mock }
   let interaction: ButtonInteraction
   let handler: ResourceDeltaHandler
   const refreshWorker = { wake: jest.fn() }
 
   beforeEach(() => {
-    characterService = { findByChannelId: jest.fn() }
+    characterService = { findLegacyHubByChannelId: jest.fn() }
     operationService = { applyResourceDelta: jest.fn() }
     interaction = {
       customId: ResourceDeltaCustomId.create(channelId, 'hp', 1),
@@ -35,7 +35,7 @@ describe('ResourceDeltaHandler', () => {
   })
 
   it('DB参照・所有者検証・更新より先に ack し、所有者の更新を use case へ委譲する', async () => {
-    characterService.findByChannelId.mockResolvedValue({ discordUserId: 'owner-1' })
+    characterService.findLegacyHubByChannelId.mockResolvedValue({ discordUserId: 'owner-1' })
     operationService.applyResourceDelta.mockResolvedValue({
       noOp: false,
       beforeEffectiveValue: 8,
@@ -46,7 +46,7 @@ describe('ResourceDeltaHandler', () => {
     await handler.execute(interaction)
 
     const deferOrder = (interaction.deferUpdate as jest.Mock).mock.invocationCallOrder[0]
-    const findOrder = characterService.findByChannelId.mock.invocationCallOrder[0]
+    const findOrder = characterService.findLegacyHubByChannelId.mock.invocationCallOrder[0]
     const applyOrder = operationService.applyResourceDelta.mock.invocationCallOrder[0]
     expect(deferOrder).toBeLessThan(findOrder)
     expect(findOrder).toBeLessThan(applyOrder)
@@ -63,7 +63,7 @@ describe('ResourceDeltaHandler', () => {
   })
 
   it('非所有者は ack 後に ephemeral 拒否し use case を呼ばない', async () => {
-    characterService.findByChannelId.mockResolvedValue({ discordUserId: 'another-owner' })
+    characterService.findLegacyHubByChannelId.mockResolvedValue({ discordUserId: 'another-owner' })
 
     await handler.execute(interaction)
 
@@ -82,7 +82,7 @@ describe('ResourceDeltaHandler', () => {
     'delta=%s を境界の外側へraw適用した更新量を返す',
     async (delta, beforeEffectiveValue, afterEffectiveValue, content) => {
       Object.assign(interaction, { customId: ResourceDeltaCustomId.create(channelId, 'hp', delta) })
-      characterService.findByChannelId.mockResolvedValue({ discordUserId: 'owner-1' })
+      characterService.findLegacyHubByChannelId.mockResolvedValue({ discordUserId: 'owner-1' })
       operationService.applyResourceDelta.mockResolvedValue({
         noOp: false,
         beforeEffectiveValue,
@@ -100,7 +100,7 @@ describe('ResourceDeltaHandler', () => {
   )
 
   it('minとmaxが同じ縮退trackでもraw更新量を返す', async () => {
-    characterService.findByChannelId.mockResolvedValue({ discordUserId: 'owner-1' })
+    characterService.findLegacyHubByChannelId.mockResolvedValue({ discordUserId: 'owner-1' })
     operationService.applyResourceDelta.mockResolvedValue({
       noOp: false,
       beforeEffectiveValue: 5,
@@ -118,7 +118,7 @@ describe('ResourceDeltaHandler', () => {
 
   it('max超過legacyへの負deltaをraw基準で報告する', async () => {
     Object.assign(interaction, { customId: ResourceDeltaCustomId.create(channelId, 'hp', -3) })
-    characterService.findByChannelId.mockResolvedValue({ discordUserId: 'owner-1' })
+    characterService.findLegacyHubByChannelId.mockResolvedValue({ discordUserId: 'owner-1' })
     operationService.applyResourceDelta.mockResolvedValue({
       noOp: false,
       beforeEffectiveValue: 999,
@@ -136,7 +136,7 @@ describe('ResourceDeltaHandler', () => {
 
   it('min未満legacyへの正deltaをraw基準で報告する', async () => {
     Object.assign(interaction, { customId: ResourceDeltaCustomId.create(channelId, 'hp', 3) })
-    characterService.findByChannelId.mockResolvedValue({ discordUserId: 'owner-1' })
+    characterService.findLegacyHubByChannelId.mockResolvedValue({ discordUserId: 'owner-1' })
     operationService.applyResourceDelta.mockResolvedValue({
       noOp: false,
       beforeEffectiveValue: -999,
@@ -154,7 +154,7 @@ describe('ResourceDeltaHandler', () => {
 
   it('requested deltaをmax超過までraw適用した更新量を報告する', async () => {
     Object.assign(interaction, { customId: ResourceDeltaCustomId.create(channelId, 'hp', 5) })
-    characterService.findByChannelId.mockResolvedValue({ discordUserId: 'owner-1' })
+    characterService.findLegacyHubByChannelId.mockResolvedValue({ discordUserId: 'owner-1' })
     operationService.applyResourceDelta.mockResolvedValue({
       noOp: false,
       beforeEffectiveValue: 8,
@@ -172,7 +172,7 @@ describe('ResourceDeltaHandler', () => {
 
   it('EPSILON以下の実効値差でも成功として+0を表示する', async () => {
     Object.assign(interaction, { customId: ResourceDeltaCustomId.create(channelId, 'hp', 0.1) })
-    characterService.findByChannelId.mockResolvedValue({ discordUserId: 'owner-1' })
+    characterService.findLegacyHubByChannelId.mockResolvedValue({ discordUserId: 'owner-1' })
     operationService.applyResourceDelta.mockResolvedValue({
       noOp: false,
       beforeEffectiveValue: 0.3,
@@ -193,7 +193,7 @@ describe('ResourceDeltaHandler', () => {
 
   it('更新成功の実効値差は浮動小数誤差を丸めて表示する', async () => {
     Object.assign(interaction, { customId: ResourceDeltaCustomId.create(channelId, 'hp', 0.2) })
-    characterService.findByChannelId.mockResolvedValue({ discordUserId: 'owner-1' })
+    characterService.findLegacyHubByChannelId.mockResolvedValue({ discordUserId: 'owner-1' })
     operationService.applyResourceDelta.mockResolvedValue({
       noOp: false,
       beforeEffectiveValue: 0.1,
@@ -210,7 +210,7 @@ describe('ResourceDeltaHandler', () => {
   })
 
   it('palette key 不明は該当エントリなしを返す', async () => {
-    characterService.findByChannelId.mockResolvedValue({ discordUserId: 'owner-1' })
+    characterService.findLegacyHubByChannelId.mockResolvedValue({ discordUserId: 'owner-1' })
     operationService.applyResourceDelta.mockRejectedValue(new NotFoundException('resource palette entry not found'))
 
     await handler.execute(interaction)
@@ -222,7 +222,7 @@ describe('ResourceDeltaHandler', () => {
   })
 
   it('retry budget 超過を混雑案内へ分類する', async () => {
-    characterService.findByChannelId.mockResolvedValue({ discordUserId: 'owner-1' })
+    characterService.findLegacyHubByChannelId.mockResolvedValue({ discordUserId: 'owner-1' })
     operationService.applyResourceDelta.mockRejectedValue(
       new ConflictException({ message: 'retry exhausted', refetchRequired: true })
     )
@@ -241,7 +241,7 @@ describe('ResourceDeltaHandler', () => {
     await handler.execute(interaction)
 
     expect(interaction.deferUpdate).not.toHaveBeenCalled()
-    expect(characterService.findByChannelId).not.toHaveBeenCalled()
+    expect(characterService.findLegacyHubByChannelId).not.toHaveBeenCalled()
     expect(operationService.applyResourceDelta).not.toHaveBeenCalled()
   })
 })

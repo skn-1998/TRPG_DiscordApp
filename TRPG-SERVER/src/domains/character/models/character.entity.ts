@@ -1,4 +1,4 @@
-import type { CharacterSheetVisibility } from '@trpg/api-contract'
+import type { CharacterSheetVisibility, DiscordSheetPublication } from '@trpg/api-contract'
 import { AttributeSection } from '../../../core/types/attribute.types'
 
 export interface CharacterSheetState {
@@ -155,8 +155,9 @@ export const resolveCharacterState = (character: Pick<CharacterEntity, 'sheet' |
   return 'legacy-unpinned'
 }
 
-export type MaterializedCharacterEntity = Omit<CharacterEntity, 'templatePin'> &
-  Required<
+export type MaterializedCharacterEntity = Omit<CharacterEntity, 'templatePin'> & {
+  discordSheet?: DiscordSheetPublication
+} & Required<
     Pick<
       CharacterEntity,
       | 'sheet'

@@ -39,6 +39,17 @@ export class DiceRollTextRepository implements Repository<DiceRollText, string> 
    * IDによってダイスロールテキストを検索する（インデックス最適化済み）
    * @param id テキストID
    */
+  async saveInteraction(interactionId: string, row: Partial<DiceRollText>): Promise<DiceRollText> {
+    const result = await this.diceRollTextModel.findOneAndUpdate({ interactionId }, { $setOnInsert: { ...row, interactionId } },
+      { upsert: true, new: true, timestamps: false }).lean().exec()
+    this.invalidateChannelCache(result.discordChannelId)
+    return result
+  }
+
+  findInteraction(interactionId: string): Promise<DiceRollText | null> {
+    return this.diceRollTextModel.findOne({ interactionId }).lean().exec()
+  }
+
   async findById(id: string): Promise<DiceRollText | null> {
     return this.diceRollTextModel.findOne({ textId: id }).lean().exec()
   }

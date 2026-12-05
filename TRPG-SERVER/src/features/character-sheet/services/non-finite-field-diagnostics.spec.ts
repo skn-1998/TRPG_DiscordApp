@@ -11,6 +11,8 @@ import {
 
 describe('non-finite field diagnostics', () => {
   const templateWithFields = (fields: SheetField[]): CharacterSheetTemplateEntity => ({
+    layouts: [],
+    defaultLayoutId: null,
     templateId: 'non-finite-diagnostics-template',
     status: 'published',
     version: '1.0.0',
