@@ -3,7 +3,7 @@
 jest.mock('../../../lib/pdf-layout-actions', () => ({ loadTemplatePdfRevision: jest.fn(), prepareTemplatePdfRevision: jest.fn() }))
 
 import { MantineProvider } from '@mantine/core'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, render, screen } from '@testing-library/react'
 import type { CharacterSheetTemplateEntity } from '../types/v3'
 import { TemplateLayoutPreview } from './TemplateLayoutPreview'
 
@@ -41,7 +41,8 @@ it('保存応答なしで列数・説明・非表示の変更を反映する', (
   expect(container.querySelector('[data-sheet-cards-columns]')?.getAttribute('data-sheet-cards-columns')).toBe('4')
   expect(container.querySelector('[data-view-value="stats.hp"]')).toBeNull()
   expect(container.querySelector('[data-view-value="stats.double"]')?.textContent).toBe('18')
-  fireEvent.click(screen.getByRole('switch', { name: '隠れている項目を表示する' }))
+  expect(screen.queryByRole('switch', { name: '隠れている項目を表示する' })).toBeNull()
+  rerender(<MantineProvider><TemplateLayoutPreview template={template} values={{ 'stats.hp': 9 }} /></MantineProvider>)
   expect(container.querySelector('[data-view-value="stats.hp"]')?.textContent).toBe('9')
 })
 

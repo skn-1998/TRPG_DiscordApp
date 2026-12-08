@@ -187,21 +187,6 @@ const cardsWithoutHiddenTemplate: CharacterSheetTemplateEntity = {
   ]
 }
 
-const hiddenItemOnlyTemplate: CharacterSheetTemplateEntity = {
-  ...cardsTemplate,
-  layouts: [{ ...cardsWithoutHiddenTemplate.layouts[0], items: { 'stats.hp': { show: false } } }]
-}
-
-const hiddenSectionOnlyTemplate: CharacterSheetTemplateEntity = {
-  ...cardsTemplate,
-  layouts: [{ ...cardsWithoutHiddenTemplate.layouts[0], sections: { identity: { show: false } } }]
-}
-
-const emptySectionHiddenOnlyTemplate: CharacterSheetTemplateEntity = {
-  ...cardsTemplate,
-  layouts: [{ ...cardsWithoutHiddenTemplate.layouts[0], sections: { notes: { show: false } } }]
-}
-
 const currentDrawingWithHiddenTemplate: CharacterSheetTemplateEntity = {
   ...hiddenContentCardsTemplate,
   layouts: [
@@ -488,7 +473,7 @@ describe('CharacterSheetViewClient', () => {
     })
 
     // Test intent: 節の「選択先が消えたときの注記」（注記は、切り替えを出すかどうかに関係なく出す）と契約 C-16。
-    // 隠れたものが無い見せ方を 1 件だけ残して、切り替えも隠れたものの Switch も無い形にする。注記を切り替えの枠の中や、切り替えを出す条件の下へ動かす実装は、ここで赤になる。
+    // 見せ方を 1 件だけ残し、選択欄が消えても注記が出ることを確認する。
     it('選んでいた見せ方が消えて見せ方が 1 件だけ残ると、切り替えは消えるが注記は出す', () => {
       const viewTemplate: CharacterSheetTemplateEntity = {
         ...cardsWithoutHiddenTemplate,
@@ -510,7 +495,6 @@ describe('CharacterSheetViewClient', () => {
 
       expect(view.container.querySelector('[data-sheet-cards-columns]')?.getAttribute('data-sheet-cards-columns')).toBe('2')
       expect(screen.queryByRole('combobox', { name: '見せ方' })).toBeNull()
-      expect(screen.queryByRole('switch', { name: '隠れている項目を表示する' })).toBeNull()
       expect(view.container.querySelector('[data-sheet-layout-selection-missing-notice]')?.textContent).toBe('選んでいた見せ方が見つからないため、選ぶ前の表示に戻しています')
     })
 
@@ -524,23 +508,15 @@ describe('CharacterSheetViewClient', () => {
       expect(container.querySelector('[data-sheet-layout-selection-missing-notice]')).toBeNull()
     })
 
-    // Test intent: 節の「選択の持ち方」「隠れたものの表示」と契約 C-08・C-24 に対し、2 つの切り替えが閲覧中の React 状態だけに留まることを固定する。
-    it.each<[string, CharacterSheetTemplateEntity, () => void]>([
-      ['見せ方', selectableCardsTemplate, () => { selectLayout('いちらんカード') }],
-      [
-        '隠れたものの表示',
-        hiddenContentCardsTemplate,
-        () => { fireEvent.click(screen.getByRole('switch', { name: '隠れている項目を表示する' })) }
-      ]
-    ])('%s を切り替えても URL・storage・history に書かない', (_label, viewTemplate, toggle) => {
-      renderView(sheet, viewTemplate)
+    it('見せ方を切り替えても URL・storage・history に書かない', () => {
+      renderView(sheet, selectableCardsTemplate)
       const storageSetItem = jest.spyOn(Storage.prototype, 'setItem')
       const pushState = jest.spyOn(window.history, 'pushState')
       const replaceState = jest.spyOn(window.history, 'replaceState')
       const searchBeforeToggle = window.location.search
 
       try {
-        toggle()
+        selectLayout('いちらんカード')
 
         expect(storageSetItem).not.toHaveBeenCalled()
         expect(pushState).not.toHaveBeenCalled()
@@ -581,50 +557,40 @@ describe('CharacterSheetViewClient', () => {
       expect(screen.queryByRole('combobox', { name: '見せ方' })).toBeNull()
     })
 
-    // Test intent: 節の「隠れたものの表示」と契約 C-24 に対し、まとまりと項目を宣言位置のまま印つきで一時表示することを固定する。
-    it('隠れたものを表示すると隠れ印のまとまりと項目を宣言順の位置へ印つきで戻す', () => {
+    it('非表示のセクションと項目を描かず、閲覧者が一時表示する欄も出さない', () => {
       const { container } = renderView(sheet, hiddenContentCardsTemplate)
       expect(cardIndexes(container)).toEqual(['0', '2'])
-
-      fireEvent.click(screen.getByRole('switch', { name: '隠れている項目を表示する' }))
-
-      expect(cardIndexes(container)).toEqual(['0', '1', '2'])
-      expect(container.querySelector('[data-sheet-card="1"] [data-view-hidden-section="1"]')?.textContent).toBe('非表示の設定')
-      expect(container.querySelector('[data-view-hidden="stats.hp"]')?.textContent).toBe('非表示の設定')
-      expect(container.querySelector('[data-view-value="stats.hp"]')?.textContent).toBe('12')
-    })
-
-    // Test intent: 節の「隠れたものの表示」（カードで描いていて、項目 0 のまとまりを除く隠れ印のまとまりか隠れた項目があるときだけ出す）と契約 C-24 に対し、隠れたものが無いカード・隠れ印が項目 0 のまとまりだけ・カードでない描き方では一時表示の操作を出さないことを固定する。
-    it.each<[string, CharacterSheetTemplateEntity]>([
-      ['隠れたものが無いカード', cardsWithoutHiddenTemplate],
-      ['隠れ印が項目 0 のまとまりだけ', emptySectionHiddenOnlyTemplate],
-      ['今の描き方', currentDrawingWithHiddenTemplate]
-    ])('%s のとき隠れたものの Switch を描かない', (_label, viewTemplate) => {
-      renderView(sheet, viewTemplate)
-
+      expect(container.querySelector('[data-view-value="stats.hp"]')).toBeNull()
+      expect(container.querySelector('[data-view-value="stats.doubleHp"]')?.textContent).toBe('24')
       expect(screen.queryByRole('switch', { name: '隠れている項目を表示する' })).toBeNull()
     })
 
-    // Test intent: 節の「隠れたものの表示」（隠れ印のまとまりと隠れた項目の、どちらか 1 つでもあれば出す）と契約 C-24 に対し、片方だけの見せ方でも一時表示の操作を出すことを固定する。
-    it.each<[string, CharacterSheetTemplateEntity]>([
-      ['隠れた項目だけ', hiddenItemOnlyTemplate],
-      ['隠れ印のまとまりだけ', hiddenSectionOnlyTemplate]
-    ])('%s のとき隠れたものの Switch を描く', (_label, viewTemplate) => {
-      renderView(sheet, viewTemplate)
+    it('TR-05/08/10/11: 保存したカード順を使い、旧形式で外した項目も非表示にして空カードを残す', () => {
+      const first = {
+        ...cardsTemplate.layouts[0],
+        sections: undefined,
+        items: { 'stats.doubleHp': { show: false } },
+        sectionOrder: ['identity', 'stats'],
+        removedItemUids: ['stats.hp']
+      }
+      const { container } = renderView(sheet, { ...selectableCardsTemplate, layouts: [first, selectableCardsTemplate.layouts[1]] })
+      expect(cardIndexes(container)).toEqual(['1', '0', '2'])
+      const stats = container.querySelector('[data-sheet-card="0"]')
+      expect(stats?.querySelector('h3')?.textContent).toBe('能力値')
+      expect(stats?.textContent).toContain('表示する項目がありません')
+      expect(stats?.querySelector('[data-view-value]')).toBeNull()
 
-      expect(screen.getByRole('switch', { name: '隠れている項目を表示する' })).toBeTruthy()
+      selectLayout('いちらんカード')
+      expect(cardIndexes(container)).toEqual(['0', '1', '2'])
+      expect(container.querySelector('[data-view-value="stats.hp"]')?.textContent).toBe('12')
     })
 
-    // Test intent: 節の「カードで描くがカードが 0 枚のとき」に対し、空のグリッドを知らせへ替え、隠れたものの表示でカードを戻すことを固定する。
-    it('カードが 0 枚なら知らせを描き、隠れたものを表示するとカードを描く', () => {
+    it('全セクションが非表示のときは空状態を描く', () => {
       const { container } = renderView(sheet, allSectionsHiddenTemplate)
       expect(container.querySelector('[data-sheet-cards-empty]')?.textContent).toBe('表示するまとまりがありません')
       expect(container.querySelector('[data-sheet-cards-columns]')).toBeNull()
 
-      fireEvent.click(screen.getByRole('switch', { name: '隠れている項目を表示する' }))
-
-      expect(container.querySelector('[data-sheet-cards-empty]')).toBeNull()
-      expect(cardIndexes(container)).toEqual(['0', '1', '2'])
+      expect(cardIndexes(container)).toEqual([])
     })
 
     // Test intent: 節の「今の描き方に戻ったときの注記」と契約 C-15・C-16 に対し、未知の案（C-15）と解決できない既定（C-16）を黙って今の描き方へ替えないことを固定する。

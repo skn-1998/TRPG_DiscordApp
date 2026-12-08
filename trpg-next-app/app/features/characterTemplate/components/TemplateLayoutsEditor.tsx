@@ -1,4 +1,4 @@
-import { Badge, Button, Card, Checkbox, Group, SegmentedControl, Select, Stack, Text, TextInput } from '@mantine/core'
+import { Badge, Button, Card, Group, SegmentedControl, Select, Stack, Text, TextInput } from '@mantine/core'
 import { IconPlus, IconTrash } from '@tabler/icons-react'
 import {
   CARDS_COLUMNS,
@@ -9,7 +9,8 @@ import {
   SHEET_LAYOUT_PATTERN_CARDS
 } from '@trpg/sheet-engine'
 import type { CharacterSheetTemplateEntity } from '../types/v3'
-import { displayLabel, makeUniqueId, prepareLayoutsLikeServer } from '../utils/v3Template'
+import { makeUniqueId, prepareLayoutsLikeServer } from '../utils/v3Template'
+import { CardLayoutSectionsEditor } from './CardLayoutSectionsEditor'
 import { PdfLayoutEditor, PdfUploadButton } from './PdfLayoutEditor'
 import type { PdfEditorDraft, PdfEditorDrafts } from '../../characterSheet/pdf-layout-client'
 
@@ -74,30 +75,6 @@ export function TemplateLayoutsEditor({ template, readOnly, onChange, pdfDrafts 
     replaceLayout(id, (layout) => ({ ...layout, base: { ...layout.base, ...knob } }))
   }
 
-  // Why: 戻すときも show: true を書き、空になった指定と sections・items の鍵は書き込みの関数の整形に消させる。差分で保存する規則を front に写さないため（契約 C-41）。
-  // Boundary: 隠す操作は見せ方の指定だけを書き換え、ひな形の section.layout・field.layout には触らない（契約 C-45）。
-  // Boundary: 変えるのは指定したまとまりの上書きの show だけで、その指定のほかの鍵・未知の鍵と、ほかのまとまりの指定は元のままにする（契約 C-11）。
-  const setSectionHidden = (layoutId: string, sectionId: string, hidden: boolean) => {
-    replaceLayout(layoutId, (layout) => ({
-      ...layout,
-      sections: {
-        ...layout.sections,
-        [sectionId]: { ...layout.sections?.[sectionId], show: !hidden }
-      }
-    }))
-  }
-
-  // Boundary: 変えるのは指定した項目の調整の show だけで、その指定のほかの鍵・未知の鍵と、ほかの項目の指定は元のままにする（契約 C-11）。
-  const setItemHidden = (layoutId: string, uid: string, hidden: boolean) => {
-    replaceLayout(layoutId, (layout) => ({
-      ...layout,
-      items: {
-        ...layout.items,
-        [uid]: { ...layout.items?.[uid], show: !hidden }
-      }
-    }))
-  }
-
   const deleteLayout = (id: string) => {
     commitLayouts(template.layouts.filter((layout) => layout.id !== id), template.defaultLayoutId)
   }
@@ -151,8 +128,8 @@ export function TemplateLayoutsEditor({ template, readOnly, onChange, pdfDrafts 
                   <Text fw={700}>{layout.name}</Text>
                 ) : (
                   <TextInput
-                    label="見せ方の名前"
-                    aria-label={`${index + 1} 番目の見せ方の名前`}
+                    label="レイアウト名"
+                    aria-label={`${index + 1} 番目のレイアウト名`}
                     value={layout.name}
                     onChange={(event) => renameLayout(layout.id, event.currentTarget.value)}
                   />
@@ -243,55 +220,13 @@ export function TemplateLayoutsEditor({ template, readOnly, onChange, pdfDrafts 
                     />
                   </Stack>
                 </Group>
-                <Text size="sm" fw={500}>
-                  隠す
-                </Text>
-                {/* Why: 隠す一覧は、表示専用画面が指定を読むカードの並べ方の見せ方だけに出す。行を増やせる欄は隠せず（契約 C-44）、欄の列と項目が 0 のまとまりは隠しても表示専用画面に違いが出ないため出さない。読むだけのときも同じ部品を選べない状態で出し、今の値を見せる（設定 3 つと同じ）。 */}
-                <Stack gap="xs">
-                  {/* Why: 表示名は同じものや空がありうるので、読み上げの名前はひな形の宣言位置で区別する。Checkbox を出さないまとまりと項目も位置に数える。 */}
-                  {template.sections.map((section, sectionIndex) => {
-                    if (section.fields.length === 0) return null
-                    const sectionName = displayLabel(section)
-                    return (
-                      <Stack key={`${section.id}:${sectionIndex}`} gap={4}>
-                        <Checkbox
-                          label={sectionName}
-                          aria-label={`${index + 1} 番目の見せ方の ${sectionIndex + 1} 番目のまとまり（${sectionName}）を隠す`}
-                          checked={layout.sections?.[section.id]?.show === false}
-                          disabled={readOnly}
-                          onChange={(event) =>
-                            setSectionHidden(layout.id, section.id, event.currentTarget.checked)
-                          }
-                        />
-                        {/* Why: まとまりを隠す指定と項目を隠す指定は別で、表示専用画面もそれぞれを読むため、隠したまとまりの中の項目も押せるままにする。 */}
-                        <Group gap="xs" wrap="wrap">
-                          {section.fields.map((field, fieldIndex) => {
-                            if (field.type === 'list') {
-                              return (
-                                <Text key={`${field.uid}:${fieldIndex}`} size="sm" c="dimmed">
-                                  行を増やせる欄は隠せません
-                                </Text>
-                              )
-                            }
-                            const fieldName = displayLabel(field)
-                            return (
-                              <Checkbox
-                                key={`${field.uid}:${fieldIndex}`}
-                                label={fieldName}
-                                aria-label={`${index + 1} 番目の見せ方の ${sectionIndex + 1} 番目のまとまりの ${fieldIndex + 1} 番目の項目（${fieldName}）を隠す`}
-                                checked={layout.items?.[field.uid]?.show === false}
-                                disabled={readOnly}
-                                onChange={(event) =>
-                                  setItemHidden(layout.id, field.uid, event.currentTarget.checked)
-                                }
-                              />
-                            )
-                          })}
-                        </Group>
-                      </Stack>
-                    )
-                  })}
-                </Stack>
+                <CardLayoutSectionsEditor
+                  layout={layout}
+                  layoutIndex={index}
+                  sections={template.sections}
+                  readOnly={readOnly}
+                  onChange={(next) => replaceLayout(layout.id, () => next)}
+                />
               </>
             )}
           </Stack>

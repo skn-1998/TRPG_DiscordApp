@@ -15,6 +15,7 @@ import {
   type SheetLayoutSectionOverride,
 } from './schema';
 import { indexLayoutReferences } from './reference-index';
+import { SHEET_LAYOUT_PATTERN_CARDS } from './patterns';
 
 /** 閲覧中の一時選択。templateId が描くひな形と違えば無視して既定で描く。 */
 export interface SheetLayoutSelection {
@@ -32,6 +33,8 @@ export interface SheetLayoutRenderPlan {
   } | null;
   /** Invariant: template.sections と同数・同順。添字が annotation の sections と対応する。 */
   readonly sections: readonly SheetLayoutRenderSection[];
+  /** カードの表示順を宣言 index で指す。未指定は宣言順。 */
+  readonly cardSectionIndexes?: readonly number[];
   /** layouts 全体の形・選択と既定の照合で分かったこと・適用した見せ方の残骸だけを含む。照合しなかった要素の崩れは含まない。 */
   readonly warnings: readonly SheetLayoutRenderWarning[];
 }
@@ -63,6 +66,8 @@ export interface SheetLayoutRenderItem {
   readonly uid: string;
   /** 固定の項目の show: false。欄は直接隠さない。 */
   readonly hidden: boolean;
+  /** 配置から外された固定項目。閲覧時の非表示解除でも復帰しない。 */
+  readonly removed?: true;
   /** grid のまとまりでは、非単純項目を含む全項目に U14 の幅を持ち、grid 以外は null。 */
   readonly baseSpan: (typeof SHEET_FIELD_LAYOUT_SPANS)[number] | null;
   /** レイアウトに書かれた横幅。不透明な値として clamp せず載せる。 */
@@ -185,6 +190,7 @@ export function buildSheetLayoutRenderPlan(
   }
 
   const { pattern, ...knobs } = appliedLayout.layout.base;
+  const sectionOrder = pattern === SHEET_LAYOUT_PATTERN_CARDS ? appliedLayout.layout.sectionOrder : undefined;
   return {
     appliedLayoutId: appliedLayout.layout.id,
     base: { pattern, knobs },
@@ -194,8 +200,25 @@ export function buildSheetLayoutRenderPlan(
       appliedLayout.index,
       warnings,
     ),
+    ...(sectionOrder?.length ? { cardSectionIndexes: orderCardSectionIndexes(template.sections, sectionOrder) } : {}),
     warnings,
   };
+}
+
+export function orderCardSectionIndexes(
+  sections: readonly Pick<SheetTemplate['sections'][number], 'id'>[],
+  sectionOrder: readonly string[] = [],
+): number[] {
+  const indexes = sections.map((_, index) => index);
+  if (sectionOrder.length === 0) return indexes;
+  const ranks = new Map<string, number>();
+  for (const id of sectionOrder) {
+    if (!ranks.has(id)) ranks.set(id, ranks.size);
+  }
+  // 同じ ID の旧セクションと未指定のセクションは、それぞれ宣言順を保つ。
+  return indexes.sort((a, b) => (
+    (ranks.get(sections[a].id) ?? ranks.size) - (ranks.get(sections[b].id) ?? ranks.size)
+  ));
 }
 
 function readLayoutCandidates(
@@ -298,6 +321,9 @@ function foldAppliedLayout(
   );
   const itemAdjustments = new Map<string, RenderAdjustment>();
   const columnAdjustments = new Map<string, RenderAdjustment>();
+  const removedItemUids = new Set(
+    layout.base.pattern === SHEET_LAYOUT_PATTERN_CARDS ? layout.removedItemUids : undefined,
+  );
 
   for (const [uid, adjust] of Object.entries(layout.items ?? {})) {
     const itemPath = `layouts[${layoutIndex}].items.${uid}`;
@@ -339,13 +365,16 @@ function foldAppliedLayout(
       items: fieldIndexes.map((fieldIndex) => {
         const field = section.fields[fieldIndex];
         const adjustment = override?.rowsByUid.get(field.uid) ?? itemAdjustments.get(field.uid);
-        return buildRenderItem(
+        const item = buildRenderItem(
           field,
           fieldIndex,
           sectionLayout,
           adjustment,
           columnAdjustments,
         );
+        return field.type !== 'list' && removedItemUids.has(field.uid)
+          ? { ...item, removed: true as const }
+          : item;
       }),
     };
   });

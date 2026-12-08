@@ -25,6 +25,8 @@ const sheetLayoutSchema = z.looseObject({
   base: z.looseObject({ pattern: z.string() }),
   sections: z.record(z.string(), sheetLayoutSectionOverrideSchema).optional(),
   items: z.record(z.string(), sheetLayoutItemAdjustSchema).optional(),
+  sectionOrder: z.array(z.string()).optional(),
+  removedItemUids: z.array(z.string()).optional(),
 });
 const sheetLayoutsSchema = z.array(sheetLayoutSchema);
 export type SheetLayoutRow = z.infer<typeof sheetLayoutRowSchema>;
