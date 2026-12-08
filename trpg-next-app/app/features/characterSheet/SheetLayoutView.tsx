@@ -1,6 +1,6 @@
 'use client'
 
-import { Card, Group, Select, SimpleGrid, Stack, Switch, Text } from '@mantine/core'
+import { Card, Group, Select, SimpleGrid, Stack, Text } from '@mantine/core'
 import {
   buildSheetLayoutRenderPlan,
   cardFrameStyle, cardGridStyle,
@@ -27,7 +27,7 @@ interface SheetLayoutViewProps {
 /**
  * 下地が案 02（まとまりごとのカード）のときの描き方。まとまりごとに TFR を 1 つ置き、描くまとまりは view.sectionIndexes で選ぶ。
  *
- * Invariant: カードにするまとまりの宣言 index は本体が宣言順に作り、SheetCards は受け取った index だけを受け取った順に描く。
+ * Invariant: カードは本体から受け取った宣言 index をレイアウトの順に描く。
  * Boundary: template と values は全カードに同じひな形全体・全値を渡す。ひな形を切ると、他のまとまりを指す注釈（pool の総量・track の最大値）を TFR が評価できない。
  */
 function SheetCards({
@@ -35,15 +35,13 @@ function SheetCards({
   displayValues,
   plan,
   knobs,
-  sectionIndexes,
-  showHidden
+  sectionIndexes
 }: {
   sheetTemplate: SheetTemplate
   displayValues: Record<string, unknown>
   plan: SheetLayoutRenderPlan
   knobs: CardsKnobs
   sectionIndexes: readonly number[]
-  showHidden: boolean
 }) {
   if (sectionIndexes.length === 0) {
     return <Text size="sm" c="dimmed" data-sheet-cards-empty>表示するまとまりがありません</Text>
@@ -63,18 +61,13 @@ function SheetCards({
         // Invariant: engine は plan.sections を template.sections と同数・同順で返すため、宣言 index を両方に使う。
         const sectionPlan = plan.sections[i]
 
-        // Boundary: engine の hidden はまとまり直下の固定項目にだけ付き、TFR の hiddenFieldUids も同じ範囲を扱う。
         const hiddenFieldUids = new Set(
-          sectionPlan.items.filter((item) => item.hidden === true).map((item) => item.uid)
+          sectionPlan.items.filter((item) => item.hidden || item.removed).map((item) => item.uid)
         )
 
         // Invariant: section id は template 上一意でない（publish は重複を拒否しない）。key は TFR のまとまりと同じく id と宣言 index の組にする。
         return (
           <Card key={`${sectionPlan.sectionId}:${i}`} withBorder style={cardFrameStyle} data-sheet-card={i}>
-            {/* 「非表示の設定」の文言は TemplateFormRenderer の renderViewFieldName の項目の印とそろえる。片方を変えるときは両方。 */}
-            {showHidden && sectionPlan.hidden === true ? (
-              <Text size="xs" c="dimmed" data-view-hidden-section={i}>非表示の設定</Text>
-            ) : null}
             <TemplateFormRenderer
               template={sheetTemplate}
               headingLevel={3}
@@ -82,11 +75,13 @@ function SheetCards({
               view={{
                 sectionIndexes: [i],
                 hiddenFieldUids,
-                showHidden,
                 valueSize: knobs.valueSize,
                 description: knobs.description
               }}
             />
+            {sectionPlan.items.every((item) => hiddenFieldUids.has(item.uid)) && (
+              <Text size="sm" c="dimmed">表示する項目がありません</Text>
+            )}
           </Card>
         )
       })}
@@ -95,10 +90,9 @@ function SheetCards({
 }
 
 export function SheetLayoutView({ template: sheetTemplate, values, pdfDrafts }: SheetLayoutViewProps) {
-  // Invariant: 見せ方の選択（null = 作者の既定）と隠れたものの表示は閲覧者の一時状態で、URL・storage・server に書かない（契約 C-08・C-24）。別のキャラクターへ移ったときは view の page の key で捨てる。
+  // Invariant: 見せ方の選択（null = 作者の既定）は閲覧者の一時状態で、URL・storage・server に書かない。別のキャラクターへ移ったときは view の page の key で捨てる。
   // Invariant: 選択は、選んだときのひな形の templateId と組で持つ（契約 C-39）。描くたびに今のひな形の templateId と組み直すと、engine の「別のひな形の選択は使わない」の検査が常に通り、同じ部品へ別のひな形が届いたときに、同じ id の見せ方へ選択が持ち越される。
   const [layoutSelection, setLayoutSelection] = useState<SheetLayoutSelection | null>(null)
-  const [showHidden, setShowHidden] = useState(false)
   const plan = useMemo(
     () => buildSheetLayoutRenderPlan(
       sheetTemplate,
@@ -114,20 +108,11 @@ export function SheetLayoutView({ template: sheetTemplate, values, pdfDrafts }: 
   )
   // Boundary: カードで描くのは下地が案 02 のときだけ。下地が無い・案 id が engine の語彙に無いときは、見せ方の隠れ印も使わずに今の描き方（下の view={{}}）で描き、見せ方が 1 件以上なら注記を出す。
   let sheetCards: ReactNode = null
-  let hasHiddenContent = false
   if (plan.base !== null && plan.base.pattern === SHEET_LAYOUT_PATTERN_CARDS) {
     const knobs = readCardsKnobs(plan.base.knobs)
-    // Invariant: 項目 0 のまとまりは常に除き、隠れ印のまとまりは隠れたものを表示しないときだけ除く。
     // Why: 項目 0 のまとまりは TFR も描かないため、カードにすると空の枠だけが残る。
-    const sectionIndexesWithItems = plan.sections.flatMap((_sectionPlan, i) => (
-      sheetTemplate.sections[i].fields.length > 0 ? [i] : []
-    ))
-    const cardSectionIndexes = sectionIndexesWithItems.filter(
-      (i) => showHidden || plan.sections[i].hidden !== true
-    )
-    hasHiddenContent = sectionIndexesWithItems.some(
-      (i) => plan.sections[i].hidden === true || plan.sections[i].items.some((item) => item.hidden === true)
-    )
+    const cardSectionIndexes = (plan.cardSectionIndexes ?? [...plan.sections.keys()])
+      .filter((i) => sheetTemplate.sections[i].fields.length > 0 && !plan.sections[i].hidden)
     sheetCards = (
       <SheetCards
         sheetTemplate={sheetTemplate}
@@ -135,7 +120,6 @@ export function SheetLayoutView({ template: sheetTemplate, values, pdfDrafts }: 
         plan={plan}
         knobs={knobs}
         sectionIndexes={cardSectionIndexes}
-        showHidden={showHidden}
       />
     )
   }
@@ -143,34 +127,24 @@ export function SheetLayoutView({ template: sheetTemplate, values, pdfDrafts }: 
   // layout の id はひな形の中で一意（保存時の検証 = engine の sheet-layout/validate.ts が sheet-layout-id-duplicate で拒否する・契約 C-05）。
   // 下の Select の data はこの 2 つを前提にする（Mantine の Select は value が重なる選択肢で描画時に例外を投げる）。
   const showsLayoutSelect = sheetTemplate.layouts.length >= 2
-  const showsHiddenSwitch = sheetCards !== null && hasHiddenContent
   const selectedLayout = sheetTemplate.layouts.find((layout) => layout.id === plan.appliedLayoutId)
   const isPdf = selectedLayout?.base.pattern === 'pdf'
   const fallback = <Card withBorder radius="md" p="lg"><TemplateFormRenderer template={sheetTemplate} headingLevel={3} values={displayValues} view={{}} /></Card>
 
   return (
     <Stack gap="lg">
-        {showsLayoutSelect || showsHiddenSwitch ? (
+        {showsLayoutSelect ? (
           <Group align="flex-end">
             {/* Invariant: 切り替えが表示する値は、実際に描いている見せ方（描画指示の appliedLayoutId）にする。選択が使われなかったとき（選択先が消えた・別のひな形の選択）に、描いていない見せ方の名前を出さない。描いている見せ方が無いとき（選択が使われず、既定も使えないとき）は、値が無いので空欄になる。 */}
-            {showsLayoutSelect ? (
-              <Select
-                label="見せ方"
-                data={sheetTemplate.layouts.map((layout) => ({ value: layout.id, label: layout.name }))}
-                value={plan.appliedLayoutId}
-                allowDeselect={false}
-                onChange={(layoutId) => {
-                  if (layoutId !== null) setLayoutSelection({ templateId: sheetTemplate.templateId, layoutId })
-                }}
-              />
-            ) : null}
-            {showsHiddenSwitch ? (
-              <Switch
-                label="隠れている項目を表示する"
-                checked={showHidden}
-                onChange={(event) => setShowHidden(event.currentTarget.checked)}
-              />
-            ) : null}
+            <Select
+              label="見せ方"
+              data={sheetTemplate.layouts.map((layout) => ({ value: layout.id, label: layout.name }))}
+              value={plan.appliedLayoutId}
+              allowDeselect={false}
+              onChange={(layoutId) => {
+                if (layoutId !== null) setLayoutSelection({ templateId: sheetTemplate.templateId, layoutId })
+              }}
+            />
           </Group>
         ) : null}
 

@@ -11,7 +11,10 @@ import type { CharacterSheetTemplateEntity, LookupTable, SheetField, SheetSectio
 import { toSheetTemplate } from '../utils/v3Template'
 import { AUTOSAVE_DEBOUNCE_MS, TemplateEditorV3 } from './TemplateEditorV3'
 
-jest.mock('../../../lib/pdf-layout-actions', () => ({ loadTemplatePdfRevision: jest.fn(), prepareTemplatePdfRevision: jest.fn() }))
+jest.mock('../../../lib/pdf-layout-actions', () => ({
+  loadTemplatePdfRevision: jest.fn(async () => ({ error: 'fixture: PDF asset omitted' })),
+  prepareTemplatePdfRevision: jest.fn()
+}))
 
 jest.mock('../actions', () => ({
   saveTemplateDraft: jest.fn(),
@@ -2319,6 +2322,7 @@ describe('TemplateEditorV3 sheet layout tab', () => {
   // mockImplementation は clearMocks で消えず、前の it の「前回の応答」を持ち越すので、この describe の it は render の前に毎回呼ぶ（保存を失敗させる it は mockResolvedValue で置き換え、これを呼ばない）。
   function respondLikeServer(initial: CharacterSheetTemplateEntity) {
     let before: SheetTemplate = toSheetTemplate(initial)
+    let saved = initial
     mockedSaveTemplateDraft.mockImplementation(async (_templateId, _intent, payload) => {
       const parsed = parseSheetLayouts(payload.layouts)
       if (!parsed.ok) {
@@ -2330,9 +2334,220 @@ describe('TemplateEditorV3 sheet layout tab', () => {
       const layouts = normalizeSheetLayouts(after, pruned.layouts)
       const template = { ...payload, layouts, draftRevision: payload.draftRevision + 1 }
       before = toSheetTemplate(template)
+      saved = template
       return { template }
     })
+    return () => saved
   }
+
+  function expandSectionCards(panel: HTMLElement) {
+    for (const button of within(panel).getAllByRole('button', { name: /セクション（.+）の項目$/, expanded: false })) {
+      fireEvent.click(button)
+    }
+  }
+
+  it('TR-03/08〜12/14/15: カード順と表示選択を混在一覧の一件だけに保存し、再読込して戻す', async () => {
+    const card = {
+      ...templateWithHideTargets.layouts[0],
+      items: { uid_age: { show: false, futureKnob: 'keep' } }
+    }
+    const original: CharacterSheetTemplateEntity = {
+      ...templateWithHideTargets,
+      layouts: [
+        card,
+        { id: 'pdf_a', name: '帳票A', base: { pattern: 'pdf', pdfRevisionId: 'revision_a' } },
+        templateWithHideTargets.layouts[1],
+        { id: 'pdf_b', name: '帳票B', base: { pattern: 'pdf', pdfRevisionId: 'revision_b' } }
+      ]
+    }
+    const readSaved = respondLikeServer(original)
+    const view = renderEditor(original)
+    const open = (name: string) => {
+      fireEvent.click(screen.getByRole('tab', { name }))
+      return screen.getByRole('tabpanel', { name })
+    }
+    const attributes = (container: HTMLElement, attr: string) => [...container.querySelectorAll(`[${attr}]`)]
+      .map((element) => element.getAttribute(attr))
+    const editor = open('シートレイアウト編集')
+    const layout = editor.querySelector<HTMLElement>('[data-layout-id="cards"]')!
+    const basic = within(layout.querySelector<HTMLElement>('[data-layout-section-id="basic"]')!)
+    const firstField = /1 番目の項目（名前）/
+    expect(attributes(editor, 'data-layout-id')).toEqual(['cards', 'pdf_a', 'loose', 'pdf_b'])
+    expect(attributes(layout, 'data-layout-section-id')).toEqual(['basic', 'gear'])
+    expect((basic.getByRole('button', { name: /セクション（基本）を上へ$/ }) as HTMLButtonElement).disabled).toBe(true)
+    expect(basic.getByText('固定項目 1/2 件選択')).toBeTruthy()
+    expect(basic.queryByRole('checkbox', { name: firstField })).toBeNull()
+    expect(within(layout).queryByRole('button', { name: /カードを追加|セクションを追加/ })).toBeNull()
+
+    fireEvent.click(basic.getByRole('button', { name: /セクション（基本）の項目$/, expanded: false }))
+    expect(basic.queryByRole('button', { name: /カードから外す|カードに戻す/ })).toBeNull()
+    fireEvent.click(basic.getByRole('button', { name: /全てチェック$/ }))
+    expect(basic.getByText('固定項目 2/2 件選択')).toBeTruthy()
+    fireEvent.click(basic.getByRole('button', { name: /全てクリア$/ }))
+    fireEvent.click(basic.getByRole('button', { name: /セクション（基本）の項目$/, expanded: true }))
+    expect(basic.getByText('固定項目 0/2 件選択')).toBeTruthy()
+    expect(basic.getByText('表示する項目がありません')).toBeTruthy()
+    fireEvent.click(basic.getByRole('button', { name: /セクション（基本）を下へ$/ }))
+    expect(attributes(layout, 'data-layout-section-id')).toEqual(['gear', 'basic'])
+    expect((basic.getByRole('button', { name: /セクション（基本）を下へ$/ }) as HTMLButtonElement).disabled).toBe(true)
+    const preview = open('プレビュー')
+    expect(attributes(preview, 'data-sheet-card')).toEqual(['1', '0'])
+    expect(within(preview).getByText('表示する項目がありません')).toBeTruthy()
+    expect(preview.querySelector('[data-view-value="uid_name"]')).toBeNull()
+
+    await advanceAutosave()
+    await advanceAutosave(AUTOSAVE_DEBOUNCE_MS * 2)
+    expect(mockedSaveTemplateDraft).toHaveBeenCalledTimes(1)
+    const saved = readSaved()
+    expect(saved.layouts[0]).toEqual({
+      ...card,
+      sectionOrder: ['gear', 'basic', 'empty'],
+      items: { ...card.items, uid_name: { show: false } }
+    })
+    expect(saved.layouts.slice(1)).toEqual(original.layouts.slice(1))
+    expect(saved.sections).toEqual(original.sections)
+    expect(saved.defaultLayoutId).toBe(original.defaultLayoutId)
+
+    view.unmount()
+    renderEditor(saved)
+    const reloaded = open('シートレイアウト編集')
+    const reloadedLayout = reloaded.querySelector<HTMLElement>('[data-layout-id="cards"]')!
+    const reloadedBasic = within(reloadedLayout.querySelector<HTMLElement>('[data-layout-section-id="basic"]')!)
+    expect(attributes(reloadedLayout, 'data-layout-section-id')).toEqual(['gear', 'basic'])
+    expect(reloadedBasic.getByText('固定項目 0/2 件選択')).toBeTruthy()
+    fireEvent.click(reloadedBasic.getByRole('button', { name: /セクション（基本）の項目$/, expanded: false }))
+    expect((reloadedBasic.getByRole('checkbox', { name: firstField }) as HTMLInputElement).checked).toBe(false)
+    expect((reloadedBasic.getByRole('checkbox', { name: /項目（年齢）を表示$/ }) as HTMLInputElement).checked).toBe(false)
+    fireEvent.click(reloadedBasic.getByRole('checkbox', { name: firstField }))
+    expect((reloadedBasic.getByRole('checkbox', { name: firstField }) as HTMLInputElement).checked).toBe(true)
+    fireEvent.click(reloadedBasic.getByRole('button', { name: /セクション（基本）を上へ$/ }))
+    expect(attributes(reloadedLayout, 'data-layout-section-id')).toEqual(['basic', 'gear'])
+    await advanceAutosave()
+    expect(readSaved().layouts[0].items?.uid_name).toBeUndefined()
+  })
+
+  it('TR-02/07: 親がオフの間も子を変更でき、親を戻すと選択とリストを描く', async () => {
+    const template: CharacterSheetTemplateEntity = {
+      ...templateWithHideTargets,
+      sections: [{
+        ...templateWithHideTargets.sections[0],
+        fields: [...templateWithHideTargets.sections[0].fields, ...templateWithHideTargets.sections[1].fields]
+      }],
+      layouts: [templateWithHideTargets.layouts[0]]
+    }
+    respondLikeServer(template)
+    renderEditor(template)
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+    const editor = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
+    expandSectionCards(editor)
+    const parent = within(editor).getByRole('checkbox', { name: /セクション（基本）を表示$/ })
+    fireEvent.click(within(editor).getByRole('checkbox', { name: /項目（名前）を表示$/ }))
+    fireEvent.click(parent)
+    fireEvent.click(within(editor).getByRole('checkbox', { name: /項目（年齢）を表示$/ }))
+    expect(within(editor).queryByRole('checkbox', { name: /項目（持ち物）/ })).toBeNull()
+    expect(within(editor).getByText(/セクションを表示すると/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('tab', { name: 'プレビュー' }))
+    const preview = screen.getByRole('tabpanel', { name: 'プレビュー' })
+    expect(preview.querySelector('[data-sheet-card]')).toBeNull()
+    expect(preview.querySelector('[data-sheet-cards-empty]')).toBeTruthy()
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+    fireEvent.click(within(editor).getByRole('checkbox', { name: /項目（名前）を表示$/ }))
+    fireEvent.click(parent)
+    fireEvent.click(screen.getByRole('tab', { name: 'プレビュー' }))
+    const visiblePreview = screen.getByRole('tabpanel', { name: 'プレビュー' })
+    expect(visiblePreview.querySelector('[data-view-value="uid_name"]')).toBeTruthy()
+    expect(visiblePreview.querySelector('[data-view-value="uid_age"]')).toBeNull()
+    expect(within(visiblePreview).getByText('持ち物')).toBeTruthy()
+    await advanceAutosave()
+    expect(mockedSaveTemplateDraft.mock.calls[0]?.[2].layouts[0].items).toEqual({
+      uid_age: { show: false, futureKnob: 'keep' }
+    })
+  })
+
+  it('TR-04: 表示設定の保存拒否を表示し、再取得では前回成功時の状態を開く', async () => {
+    const template = { ...templateWithHideTargets, layouts: [templateWithHideTargets.layouts[0]] }
+    const readSaved = respondLikeServer(template)
+    const view = renderEditor(template)
+    const openEditor = () => {
+      fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+      const panel = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
+      expandSectionCards(panel)
+      return within(panel)
+    }
+    const editor = openEditor()
+    fireEvent.click(editor.getByRole('checkbox', { name: /項目（年齢）を表示$/ }))
+    await advanceAutosave()
+    const lastSuccessful = readSaved()
+    expect(lastSuccessful.layouts[0].items?.uid_age.show).toBe(false)
+
+    mockedSaveTemplateDraft.mockResolvedValueOnce({ messages: ['表示設定の保存が拒否されました'], retryable: false })
+    fireEvent.click(editor.getByRole('checkbox', { name: /項目（名前）を表示$/ }))
+    await advanceAutosave()
+    expect(screen.getByText('表示設定の保存が拒否されました')).toBeTruthy()
+    expect(mockedSaveTemplateDraft.mock.calls[1]?.[2].layouts[0].items?.uid_name).toEqual({ show: false })
+    expect(readSaved()).toEqual(lastSuccessful)
+
+    view.unmount()
+    renderEditor(readSaved())
+    const reloaded = openEditor()
+    expect((reloaded.getByRole('checkbox', { name: /項目（名前）を表示$/ }) as HTMLInputElement).checked).toBe(true)
+    expect((reloaded.getByRole('checkbox', { name: /項目（年齢）を表示$/ }) as HTMLInputElement).checked).toBe(false)
+  })
+
+  it('旧形式で外した項目を未チェックで開き、チェックすると既存の rows 設定を保って表示する', async () => {
+    const layout = {
+      ...templateWithHideTargets.layouts[0],
+      sections: { basic: { rows: [{ uid: 'uid_name', show: false, futureRowKey: 'keep' }] } },
+      removedItemUids: ['uid_name', 'uid_age']
+    }
+    const template = { ...templateWithHideTargets, layouts: [layout] }
+    const readSaved = respondLikeServer(template)
+    renderEditor(template)
+    fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+    const editor = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
+    expandSectionCards(editor)
+    const name = within(editor).getByRole('checkbox', { name: /項目（名前）を表示$/ }) as HTMLInputElement
+    const age = within(editor).getByRole('checkbox', { name: /項目（年齢）を表示$/ }) as HTMLInputElement
+    expect([name.checked, age.checked]).toEqual([false, false])
+    fireEvent.click(name)
+    await advanceAutosave()
+    expect(readSaved().layouts).toEqual([{
+      ...layout,
+      sections: { basic: { rows: [{ uid: 'uid_name', futureRowKey: 'keep' }] } },
+      removedItemUids: ['uid_age']
+    }])
+    fireEvent.click(within(editor).getByRole('button', { name: /セクション（基本）の項目を全てチェック$/ }))
+    await advanceAutosave()
+    expect(age.checked).toBe(true)
+    expect(readSaved().layouts[0].removedItemUids).toBeUndefined()
+  })
+
+  it('同じIDの旧セクションをまとめて動かし、一意なID列から順序を復元する', async () => {
+    const [basic, gear] = templateWithHideTargets.sections
+    const template = {
+      ...templateWithHideTargets,
+      sections: [basic, gear, { ...basic, fields: [{ ...basic.fields[0], uid: 'duplicate_name' }] }],
+      layouts: [templateWithHideTargets.layouts[0]]
+    }
+    const readSaved = respondLikeServer(template)
+    const view = renderEditor(template)
+    const openEditor = () => {
+      fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
+      return screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
+    }
+    const editor = openEditor()
+    const ids = (panel: HTMLElement) => [...panel.querySelectorAll('[data-layout-section-id]')]
+      .map((element) => element.getAttribute('data-layout-section-id'))
+    expect(ids(editor)).toEqual(['basic', 'gear', 'basic'])
+    fireEvent.click(within(editor).getByRole('button', { name: /3 番目のセクション（基本）を下へ$/ }))
+    expect(ids(editor)).toEqual(['gear', 'basic', 'basic'])
+    await advanceAutosave()
+    const saved = readSaved()
+    expect(saved.layouts[0].sectionOrder).toEqual(['gear', 'basic'])
+    view.unmount()
+    renderEditor(saved)
+    expect(ids(openEditor())).toEqual(['gear', 'basic', 'basic'])
+  })
 
   it('初期表示ではテンプレート編集を選び、シートレイアウト編集を選ばない', () => {
     // Test intent: 「決まったこと」の作業画面のタブ（今のエディタを丸ごと「テンプレート編集」に入れ、「シートレイアウト編集」を足す）に対し、開いた直後は今のエディタのタブが選ばれていることを固定する。
@@ -2352,8 +2567,8 @@ describe('TemplateEditorV3 sheet layout tab', () => {
     const panel = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
     const cards = [...panel.querySelectorAll<HTMLElement>('[data-layout-id]')]
     expect(cards.map((card) => card.dataset.layoutId)).toEqual(['zz_table', 'aa_list'])
-    expect((within(cards[0]).getByRole('textbox', { name: '1 番目の見せ方の名前' }) as HTMLInputElement).value).toBe('わたしの卓用')
-    expect((within(cards[1]).getByRole('textbox', { name: '2 番目の見せ方の名前' }) as HTMLInputElement).value).toBe('あの一覧')
+    expect((within(cards[0]).getByRole('textbox', { name: '1 番目のレイアウト名' }) as HTMLInputElement).value).toBe('わたしの卓用')
+    expect((within(cards[1]).getByRole('textbox', { name: '2 番目のレイアウト名' }) as HTMLInputElement).value).toBe('あの一覧')
     expect(within(cards[0]).queryByText('最初に表示')).toBeNull()
     expect(within(cards[1]).getByText('最初に表示')).toBeTruthy()
   })
@@ -2574,7 +2789,7 @@ describe('TemplateEditorV3 sheet layout tab', () => {
     renderEditor(templateWithUnknownLayoutKeys)
     fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
 
-    fireEvent.change(screen.getByRole('textbox', { name: '1 番目の見せ方の名前' }), {
+    fireEvent.change(screen.getByRole('textbox', { name: '1 番目のレイアウト名' }), {
       target: { value: '卓用 改' }
     })
     await advanceAutosave()
@@ -2599,7 +2814,7 @@ describe('TemplateEditorV3 sheet layout tab', () => {
     renderEditor(templateWithThreeLayouts)
     fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
 
-    fireEvent.change(screen.getByRole('textbox', { name: '2 番目の見せ方の名前' }), {
+    fireEvent.change(screen.getByRole('textbox', { name: '2 番目のレイアウト名' }), {
       target: { value: 'あの一覧 改' }
     })
     await advanceAutosave()
@@ -2626,7 +2841,7 @@ describe('TemplateEditorV3 sheet layout tab', () => {
 
     expect(card.dataset.layoutId).toBe('mm_wide')
     expect([...panel.querySelectorAll<HTMLElement>('[data-layout-id]')][1]).toBe(card)
-    expect((within(card).getByRole('textbox', { name: '2 番目の見せ方の名前' }) as HTMLInputElement).value).toBe('まんなか')
+    expect((within(card).getByRole('textbox', { name: '2 番目のレイアウト名' }) as HTMLInputElement).value).toBe('まんなか')
   })
 
   it('見せ方の名前が空のときは保存せず、何番目の見せ方かを知らせる', async () => {
@@ -2635,13 +2850,13 @@ describe('TemplateEditorV3 sheet layout tab', () => {
     renderEditor()
     fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
 
-    fireEvent.change(screen.getByRole('textbox', { name: '1 番目の見せ方の名前' }), {
+    fireEvent.change(screen.getByRole('textbox', { name: '1 番目のレイアウト名' }), {
       target: { value: '' }
     })
     await advanceAutosave()
 
     expect(mockedSaveTemplateDraft).not.toHaveBeenCalled()
-    expect(screen.getByText('1 番目の見せ方の名前は必須で、128 文字までです')).toBeTruthy()
+    expect(screen.getByText('1 番目のレイアウト名は必須で、128 文字までです')).toBeTruthy()
   })
 
   it('見せ方が 1 件の下書きでは、最初に表示する見せ方の選択を出さない', () => {
@@ -2823,24 +3038,25 @@ describe('TemplateEditorV3 sheet layout tab', () => {
     expect(within(within(panel).getByRole('radiogroup', { name: '1 番目の見せ方の説明' })).getAllByRole('radio').map((radio) => (radio as HTMLInputElement).disabled)).toStrictEqual([false, false])
   })
 
-  it('隠す一覧は、カードの見せ方で、項目のあるまとまりと固定の項目にだけ出し、行を増やせる欄の位置には注記を出す', () => {
+  it('表示項目の一覧は、カードの見せ方で、項目のあるまとまりと固定の項目にだけ出し、行を増やせる欄の位置には注記を出す', () => {
     // Test intent: 「隠す設定で Fable が決めたこと」の置き場所と出さない対象、および契約 C-44 を、カードの見せ方の宣言順の一覧・カードでない見せ方の不在・欄の位置の注記で固定する。
     respondLikeServer(templateWithHideTargets)
     renderEditor(templateWithHideTargets)
     fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
 
     const panel = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
-    expect(within(panel).getAllByRole('checkbox', { name: /^1 番目の見せ方の/ }).map((checkbox) => checkbox.getAttribute('aria-label'))).toStrictEqual([
-      '1 番目の見せ方の 1 番目のまとまり（基本）を隠す',
-      '1 番目の見せ方の 1 番目のまとまりの 1 番目の項目（名前）を隠す',
-      '1 番目の見せ方の 1 番目のまとまりの 2 番目の項目（年齢）を隠す',
-      '1 番目の見せ方の 2 番目のまとまり（持ち物）を隠す'
+    expandSectionCards(panel)
+    expect(within(panel).getAllByRole('checkbox', { name: /^1 番目のレイアウト/ }).map((checkbox) => checkbox.getAttribute('aria-label'))).toStrictEqual([
+      '1 番目のレイアウト（カード）の 1 番目のセクション（基本）を表示',
+      '1 番目のレイアウト（カード）の 1 番目のセクション（基本）の 1 番目の項目（名前）を表示',
+      '1 番目のレイアウト（カード）の 1 番目のセクション（基本）の 2 番目の項目（年齢）を表示',
+      '1 番目のレイアウト（カード）の 2 番目のセクション（持ち物）を表示'
     ])
-    expect(within(panel).queryAllByRole('checkbox', { name: /^5 番目の見せ方の/ })).toHaveLength(0)
-    expect(within(panel).getAllByText('行を増やせる欄は隠せません')).toHaveLength(4)
+    expect(within(panel).queryAllByRole('checkbox', { name: /^5 番目のレイアウト/ })).toHaveLength(0)
+    expect(within(panel).getAllByText('持ち物（行を増やせる欄はセクション単位で表示）')).toHaveLength(4)
   })
 
-  it('隠す一覧の読み上げの名前は checkbox を出さないまとまりと項目も数えた位置で呼び、空白だけの表示名は画面の文字と読み上げの名前で識別子にする', () => {
+  it('表示項目の一覧の読み上げの名前は checkbox を出さないまとまりと項目も数えた位置で呼び、空白だけの表示名は画面の文字と読み上げの名前で識別子にする', () => {
     // Test intent: 「隠す設定で Fable が決めたこと」の画面の文字と読み上げの名前の項（M と K は checkbox を出さないまとまりと項目も数えた宣言順の位置・表示名は空白だけならその id）を、項目が 0 のまとまりの後ろにある表示名が空白だけのまとまりと、行を増やせる欄の後ろにある表示名が空白だけの固定の項目の、読み上げの名前と画面の文字で固定する。
     const template: CharacterSheetTemplateEntity = {
       ...initialTemplate,
@@ -2869,40 +3085,42 @@ describe('TemplateEditorV3 sheet layout tab', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
 
     const panel = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
-    expect(within(panel).getAllByRole('checkbox', { name: /^1 番目の見せ方の/ }).map((checkbox) => checkbox.getAttribute('aria-label'))).toStrictEqual([
-      '1 番目の見せ方の 2 番目のまとまり（gear）を隠す',
-      '1 番目の見せ方の 2 番目のまとまりの 2 番目の項目（weight）を隠す'
+    expandSectionCards(panel)
+    expect(within(panel).getAllByRole('checkbox', { name: /^1 番目のレイアウト/ }).map((checkbox) => checkbox.getAttribute('aria-label'))).toStrictEqual([
+      '1 番目のレイアウト（カード）の 2 番目のセクション（gear）を表示',
+      '1 番目のレイアウト（カード）の 2 番目のセクション（gear）の 2 番目の項目（weight）を表示'
     ])
-    expect(within(panel).getByText('gear')).toBeTruthy()
+    expect(within(panel).getByText('gearを表示')).toBeTruthy()
     expect(within(panel).getByText('weight')).toBeTruthy()
   })
 
-  it('隠す一覧は、その見せ方の今の指定を選んだ形で見せる', () => {
+  it('表示項目の一覧は、その見せ方の今の指定を選んだ形で見せる', () => {
     // Test intent: 「隠す設定で Fable が決めたこと」の今の値の読み方を、指定なし・まとまりだけ隠した形・まとまりと項目を隠した形の checked で固定する。
     respondLikeServer(templateWithHideTargets)
     renderEditor(templateWithHideTargets)
     fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
 
     const panel = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
+    expandSectionCards(panel)
     const checked = (...names: string[]) => names.map((name) => (within(panel).getByRole('checkbox', { name }) as HTMLInputElement).checked)
     expect(checked(
-      '1 番目の見せ方の 1 番目のまとまり（基本）を隠す',
-      '1 番目の見せ方の 1 番目のまとまりの 1 番目の項目（名前）を隠す',
-      '1 番目の見せ方の 1 番目のまとまりの 2 番目の項目（年齢）を隠す',
-      '1 番目の見せ方の 2 番目のまとまり（持ち物）を隠す'
-    )).toStrictEqual([false, false, false, false])
+      '1 番目のレイアウト（カード）の 1 番目のセクション（基本）を表示',
+      '1 番目のレイアウト（カード）の 1 番目のセクション（基本）の 1 番目の項目（名前）を表示',
+      '1 番目のレイアウト（カード）の 1 番目のセクション（基本）の 2 番目の項目（年齢）を表示',
+      '1 番目のレイアウト（カード）の 2 番目のセクション（持ち物）を表示'
+    )).toStrictEqual([true, true, true, true])
     expect(checked(
-      '3 番目の見せ方の 1 番目のまとまり（基本）を隠す',
-      '3 番目の見せ方の 1 番目のまとまりの 1 番目の項目（名前）を隠す',
-      '3 番目の見せ方の 1 番目のまとまりの 2 番目の項目（年齢）を隠す',
-      '3 番目の見せ方の 2 番目のまとまり（持ち物）を隠す'
-    )).toStrictEqual([false, false, false, true])
-    expect(checked(
-      '4 番目の見せ方の 1 番目のまとまり（基本）を隠す',
-      '4 番目の見せ方の 1 番目のまとまりの 1 番目の項目（名前）を隠す',
-      '4 番目の見せ方の 1 番目のまとまりの 2 番目の項目（年齢）を隠す',
-      '4 番目の見せ方の 2 番目のまとまり（持ち物）を隠す'
+      '3 番目のレイアウト（上書き）の 1 番目のセクション（基本）を表示',
+      '3 番目のレイアウト（上書き）の 1 番目のセクション（基本）の 1 番目の項目（名前）を表示',
+      '3 番目のレイアウト（上書き）の 1 番目のセクション（基本）の 2 番目の項目（年齢）を表示',
+      '3 番目のレイアウト（上書き）の 2 番目のセクション（持ち物）を表示'
     )).toStrictEqual([true, true, true, false])
+    expect(checked(
+      '4 番目のレイアウト（隠した）の 1 番目のセクション（基本）を表示',
+      '4 番目のレイアウト（隠した）の 1 番目のセクション（基本）の 1 番目の項目（名前）を表示',
+      '4 番目のレイアウト（隠した）の 1 番目のセクション（基本）の 2 番目の項目（年齢）を表示',
+      '4 番目のレイアウト（隠した）の 2 番目のセクション（持ち物）を表示'
+    )).toStrictEqual([false, false, false, true])
   })
 
   it('隠すと、その見せ方の指定に show: false を書き、ほかの指定と未知の鍵を残して 1 回だけ保存する', async () => {
@@ -2912,11 +3130,12 @@ describe('TemplateEditorV3 sheet layout tab', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
 
     const panel = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
+    expandSectionCards(panel)
     for (const name of [
-      '1 番目の見せ方の 1 番目のまとまり（基本）を隠す',
-      '1 番目の見せ方の 1 番目のまとまりの 2 番目の項目（年齢）を隠す',
-      '2 番目の見せ方の 1 番目のまとまりの 1 番目の項目（名前）を隠す',
-      '3 番目の見せ方の 1 番目のまとまり（基本）を隠す'
+      '1 番目のレイアウト（カード）の 1 番目のセクション（基本）を表示',
+      '1 番目のレイアウト（カード）の 1 番目のセクション（基本）の 2 番目の項目（年齢）を表示',
+      '2 番目のレイアウト（未知の鍵）の 1 番目のセクション（基本）の 1 番目の項目（名前）を表示',
+      '3 番目のレイアウト（上書き）の 1 番目のセクション（基本）を表示'
     ]) {
       fireEvent.click(within(panel).getByRole('checkbox', { name }))
     }
@@ -2944,10 +3163,11 @@ describe('TemplateEditorV3 sheet layout tab', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
 
     const panel = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
-    fireEvent.click(within(panel).getByRole('checkbox', { name: '3 番目の見せ方の 1 番目のまとまり（基本）を隠す' }))
-    fireEvent.click(within(panel).getByRole('checkbox', { name: '3 番目の見せ方の 1 番目のまとまり（基本）を隠す' }))
-    fireEvent.click(within(panel).getByRole('checkbox', { name: '4 番目の見せ方の 1 番目のまとまり（基本）を隠す' }))
-    fireEvent.click(within(panel).getByRole('checkbox', { name: '4 番目の見せ方の 1 番目のまとまりの 1 番目の項目（名前）を隠す' }))
+    expandSectionCards(panel)
+    fireEvent.click(within(panel).getByRole('checkbox', { name: '3 番目のレイアウト（上書き）の 1 番目のセクション（基本）を表示' }))
+    fireEvent.click(within(panel).getByRole('checkbox', { name: '3 番目のレイアウト（上書き）の 1 番目のセクション（基本）を表示' }))
+    fireEvent.click(within(panel).getByRole('checkbox', { name: '4 番目のレイアウト（隠した）の 1 番目のセクション（基本）を表示' }))
+    fireEvent.click(within(panel).getByRole('checkbox', { name: '4 番目のレイアウト（隠した）の 1 番目のセクション（基本）の 1 番目の項目（名前）を表示' }))
     await advanceAutosave()
     await advanceAutosave(AUTOSAVE_DEBOUNCE_MS * 2)
 
@@ -2965,7 +3185,7 @@ describe('TemplateEditorV3 sheet layout tab', () => {
     })
   })
 
-  it.each(['draft', 'published'] as const)('隠す一覧は、%s では選べる状態で出す', (status) => {
+  it.each(['draft', 'published'] as const)('表示項目の一覧は、%s では選べる状態で出す', (status) => {
     // Test intent: 「隠す設定で Fable が決めたこと」の今の値の項（読むだけのときは同じ部品を選べない状態で出す）と「公開済みの見せ方で Fable が決めたこと」（見せ方を書けるのは下書きと公開済み = 契約 C-37）に対し、書けるときは同じ部品を選べる状態で出すことと、隠したまとまりの中の項目も押せるままにする項を、1 番目の見せ方の checkbox と、まとまりを隠した 4 番目の見せ方の項目の checkbox がすべて選べることで固定する（この spec の fireEvent.click は選べない checkbox を押しても変更を届けるので、押して保存する it ではこの違いを見分けない）。
     const template = { ...templateWithHideTargets, status }
     respondLikeServer(template)
@@ -2973,8 +3193,9 @@ describe('TemplateEditorV3 sheet layout tab', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
 
     const panel = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
-    expect(within(panel).getAllByRole('checkbox', { name: /^1 番目の見せ方の/ }).map((checkbox) => (checkbox as HTMLInputElement).disabled)).toStrictEqual([false, false, false, false])
-    expect(['4 番目の見せ方の 1 番目のまとまりの 1 番目の項目（名前）を隠す', '4 番目の見せ方の 1 番目のまとまりの 2 番目の項目（年齢）を隠す'].map((name) => (within(panel).getByRole('checkbox', { name }) as HTMLInputElement).disabled)).toStrictEqual([false, false])
+    expandSectionCards(panel)
+    expect(within(panel).getAllByRole('checkbox', { name: /^1 番目のレイアウト/ }).map((checkbox) => (checkbox as HTMLInputElement).disabled)).toStrictEqual([false, false, false, false])
+    expect(['4 番目のレイアウト（隠した）の 1 番目のセクション（基本）の 1 番目の項目（名前）を表示', '4 番目のレイアウト（隠した）の 1 番目のセクション（基本）の 2 番目の項目（年齢）を表示'].map((name) => (within(panel).getByRole('checkbox', { name }) as HTMLInputElement).disabled)).toStrictEqual([false, false])
   })
 
   it('整えられない見せ方があっても、名前を変える操作は落とさない', async () => {
@@ -2985,7 +3206,7 @@ describe('TemplateEditorV3 sheet layout tab', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
 
     const panel = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
-    fireEvent.change(within(panel).getByRole('textbox', { name: '1 番目の見せ方の名前' }), { target: { value: '直した' } })
+    fireEvent.change(within(panel).getByRole('textbox', { name: '1 番目のレイアウト名' }), { target: { value: '直した' } })
     await advanceAutosave()
 
     const payload = mockedSaveTemplateDraft.mock.calls[0]?.[2]
@@ -3014,11 +3235,11 @@ describe('TemplateEditorV3 sheet layout tab', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
 
     const panel = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
-    fireEvent.click(within(panel).getByRole('checkbox', { name: '1 番目の見せ方の 1 番目のまとまり（基本）を隠す' }))
+    fireEvent.click(within(panel).getByRole('checkbox', { name: '1 番目のレイアウト（カード）の 1 番目のセクション（基本）を表示' }))
     expect([
-      '1 番目の見せ方の 1 番目のまとまり（基本）を隠す',
-      '1 番目の見せ方の 2 番目のまとまり（基本の写し）を隠す'
-    ].map((name) => (within(panel).getByRole('checkbox', { name }) as HTMLInputElement).checked)).toStrictEqual([true, true])
+      '1 番目のレイアウト（カード）の 1 番目のセクション（基本）を表示',
+      '1 番目のレイアウト（カード）の 2 番目のセクション（基本の写し）を表示'
+    ].map((name) => (within(panel).getByRole('checkbox', { name }) as HTMLInputElement).checked)).toStrictEqual([false, false])
     await advanceAutosave()
     await advanceAutosave(AUTOSAVE_DEBOUNCE_MS * 2)
 
@@ -3043,9 +3264,10 @@ describe('TemplateEditorV3 sheet layout tab', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
 
     const layoutPanel = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
-    fireEvent.click(within(layoutPanel).getByRole('checkbox', { name: '1 番目の見せ方の 1 番目のまとまり（基本）を隠す' }))
-    fireEvent.click(within(layoutPanel).getByRole('checkbox', { name: '1 番目の見せ方の 2 番目のまとまり（extra）を隠す' }))
-    fireEvent.click(within(layoutPanel).getByRole('checkbox', { name: '1 番目の見せ方の 2 番目のまとまりの 1 番目の項目（追加の項目）を隠す' }))
+    expandSectionCards(layoutPanel)
+    fireEvent.click(within(layoutPanel).getByRole('checkbox', { name: '1 番目のレイアウト（カード）の 1 番目のセクション（基本）を表示' }))
+    fireEvent.click(within(layoutPanel).getByRole('checkbox', { name: '1 番目のレイアウト（カード）の 2 番目のセクション（extra）を表示' }))
+    fireEvent.click(within(layoutPanel).getByRole('checkbox', { name: '1 番目のレイアウト（カード）の 2 番目のセクション（extra）の 1 番目の項目（追加の項目）を表示' }))
     fireEvent.click(screen.getByRole('tab', { name: 'テンプレート編集' }))
 
     const updatedTemplatePanel = screen.getByRole('tabpanel', { name: 'テンプレート編集' })
@@ -3074,8 +3296,9 @@ describe('TemplateEditorV3 sheet layout tab', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
 
     const layoutPanel = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
-    fireEvent.click(within(layoutPanel).getByRole('checkbox', { name: '1 番目の見せ方の 1 番目のまとまり（基本）を隠す' }))
-    fireEvent.click(within(layoutPanel).getByRole('checkbox', { name: '1 番目の見せ方の 1 番目のまとまりの 2 番目の項目（extra）を隠す' }))
+    expandSectionCards(layoutPanel)
+    fireEvent.click(within(layoutPanel).getByRole('checkbox', { name: '1 番目のレイアウト（カード）の 1 番目のセクション（基本）を表示' }))
+    fireEvent.click(within(layoutPanel).getByRole('checkbox', { name: '1 番目のレイアウト（カード）の 1 番目のセクション（基本）の 2 番目の項目（extra）を表示' }))
     fireEvent.click(screen.getByRole('tab', { name: 'テンプレート編集' }))
 
     const updatedTemplatePanel = screen.getByRole('tabpanel', { name: 'テンプレート編集' })
@@ -3158,7 +3381,7 @@ describe('TemplateEditorV3 sheet layout tab', () => {
 
   it('鍵の順がまとまりの順と違う見せ方でも、識別子を打ち替えたまとまりの指定を元の位置に置いて 1 回だけ保存する', async () => {
     // Test intent: 「追従で Fable が決めたこと」と契約 C-06・U-02 を、移す鍵が先頭でなく、鍵の順がひな形のまとまりの順とも辞書順とも違う見せ方（技能を先に隠した形）で、移した鍵を元の位置に置く送信 payload の鍵の順と送信回数で固定する（識別子を 2 回打ち替える it は移す鍵が先頭なので、先頭へ置く書き換えと鍵を並べ直す書き換えを見分けない）。
-    const template: CharacterSheetTemplateEntity = { ...templateWithLayoutRefs, layouts: [{ id: 'cards', name: 'カード', base: { pattern: '02' }, sections: { skills: { show: false }, basic: { show: false } } }], defaultLayoutId: 'cards' }
+    const template: CharacterSheetTemplateEntity = { ...templateWithLayoutRefs, layouts: [{ id: 'cards', name: 'カード', base: { pattern: '02' }, sections: { skills: { show: false }, basic: { show: false } }, sectionOrder: ['skills', 'basic'], removedItemUids: ['uid_name'] }], defaultLayoutId: 'cards' }
     respondLikeServer(template)
     renderEditor(template)
 
@@ -3170,6 +3393,7 @@ describe('TemplateEditorV3 sheet layout tab', () => {
     expect(mockedSaveTemplateDraft).toHaveBeenCalledTimes(1)
     const payload = mockedSaveTemplateDraft.mock.calls[0]?.[2]
     expect(payload?.layouts.map((layout) => Object.keys(layout.sections ?? {}))).toStrictEqual([['skills', 'profile']])
+    expect(payload?.layouts[0]).toMatchObject({ sectionOrder: ['skills', 'profile'], removedItemUids: ['uid_name'] })
   })
 
   it('ほかのまとまりが使う識別子に変えると、元のまとまりの指定を捨て、ほかのまとまりの指定を上書きしない', async () => {
@@ -3204,7 +3428,7 @@ describe('TemplateEditorV3 sheet layout tab', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
 
     const layoutPanel = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
-    fireEvent.click(within(layoutPanel).getByRole('checkbox', { name: '1 番目の見せ方の 1 番目のまとまり（基本）を隠す' }))
+    fireEvent.click(within(layoutPanel).getByRole('checkbox', { name: '1 番目のレイアウト（カード）の 1 番目のセクション（基本）を表示' }))
     fireEvent.click(screen.getByRole('tab', { name: 'テンプレート編集' }))
 
     const updatedTemplatePanel = screen.getByRole('tabpanel', { name: 'テンプレート編集' })
@@ -3235,22 +3459,23 @@ describe('TemplateEditorV3 sheet layout tab', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'シートレイアウト編集' }))
 
     const panel = screen.getByRole('tabpanel', { name: 'シートレイアウト編集' })
+    expandSectionCards(panel)
     expect(within(panel).getByText('非推奨版のテンプレートの見せ方は変えられません')).toBeTruthy()
     expect(within(panel).queryByText('公開済みのテンプレートの見せ方は、変えるとすぐに身内のキャラクターの表示へ届きます')).toBeNull()
     expect(within(panel).queryByRole('button', { name: '見せ方を追加' })).toBeNull()
     expect(within(panel).queryByRole('button', { name: '1 番目の見せ方を上へ' })).toBeNull()
     expect(within(panel).queryByRole('button', { name: '1 番目の見せ方を下へ' })).toBeNull()
     expect(within(panel).queryByRole('button', { name: '1 番目の見せ方を削除' })).toBeNull()
-    expect(within(panel).queryByRole('textbox', { name: '1 番目の見せ方の名前' })).toBeNull()
+    expect(within(panel).queryByRole('textbox', { name: '1 番目のレイアウト名' })).toBeNull()
     expect(within(panel).queryByRole('combobox', { name: '最初に表示する見せ方' })).toBeNull()
     expect(within(within(panel).getByRole('radiogroup', { name: '1 番目の見せ方の一段に置く数' })).getAllByRole('radio').map((radio) => (radio as HTMLInputElement).disabled)).toStrictEqual([true, true, true])
     expect(within(within(panel).getByRole('radiogroup', { name: '1 番目の見せ方の値の大きさ' })).getAllByRole('radio').map((radio) => (radio as HTMLInputElement).disabled)).toStrictEqual([true, true])
     expect(within(within(panel).getByRole('radiogroup', { name: '1 番目の見せ方の説明' })).getAllByRole('radio').map((radio) => (radio as HTMLInputElement).disabled)).toStrictEqual([true, true])
-    expect(['1 番目の見せ方の 1 番目のまとまり（基本）を隠す', '1 番目の見せ方の 1 番目のまとまりの 1 番目の項目（名前）を隠す'].map((name) => (within(panel).getByRole('checkbox', { name }) as HTMLInputElement).disabled)).toStrictEqual([true, true])
+    expect(['1 番目のレイアウト（わたしの卓用）の 1 番目のセクション（基本）を表示', '1 番目のレイアウト（わたしの卓用）の 1 番目のセクション（基本）の 1 番目の項目（名前）を表示'].map((name) => (within(panel).getByRole('checkbox', { name }) as HTMLInputElement).disabled)).toStrictEqual([true, true])
     expect(within(within(panel).getByRole('radiogroup', { name: '1 番目の見せ方の一段に置く数' })).getAllByRole('radio').map((radio) => (radio as HTMLInputElement).checked)).toStrictEqual([false, false, true])
     expect(within(within(panel).getByRole('radiogroup', { name: '1 番目の見せ方の値の大きさ' })).getAllByRole('radio').map((radio) => (radio as HTMLInputElement).checked)).toStrictEqual([false, true])
     expect(within(within(panel).getByRole('radiogroup', { name: '1 番目の見せ方の説明' })).getAllByRole('radio').map((radio) => (radio as HTMLInputElement).checked)).toStrictEqual([false, true])
-    expect(['1 番目の見せ方の 1 番目のまとまり（基本）を隠す', '1 番目の見せ方の 1 番目のまとまりの 1 番目の項目（名前）を隠す'].map((name) => (within(panel).getByRole('checkbox', { name }) as HTMLInputElement).checked)).toStrictEqual([true, false])
+    expect(['1 番目のレイアウト（わたしの卓用）の 1 番目のセクション（基本）を表示', '1 番目のレイアウト（わたしの卓用）の 1 番目のセクション（基本）の 1 番目の項目（名前）を表示'].map((name) => (within(panel).getByRole('checkbox', { name }) as HTMLInputElement).checked)).toStrictEqual([false, true])
     expect(within(panel).getByText('わたしの卓用')).toBeTruthy()
     expect(within(panel).getByText('あの一覧')).toBeTruthy()
   })
@@ -3269,7 +3494,7 @@ describe('TemplateEditorV3 sheet layout tab', () => {
     expect(within(panel).getByRole('button', { name: '1 番目の見せ方を上へ' })).toBeTruthy()
     expect(within(panel).getByRole('button', { name: '1 番目の見せ方を下へ' })).toBeTruthy()
     expect(within(panel).getByRole('button', { name: '1 番目の見せ方を削除' })).toBeTruthy()
-    expect(within(panel).getByRole('textbox', { name: '1 番目の見せ方の名前' })).toBeTruthy()
+    expect(within(panel).getByRole('textbox', { name: '1 番目のレイアウト名' })).toBeTruthy()
     expect(within(panel).getByRole('combobox', { name: '最初に表示する見せ方' })).toBeTruthy()
   })
 

@@ -3421,7 +3421,7 @@ describe('TemplateFormRenderer の表示専用（view）', () => {
     expect(screen.getByText('残り 28 / 48').textContent).toBe(remainingBefore)
   })
 
-  // Test intent: layout-phase-b-decisions-2026-11-01.md の S7 の節の末尾（隠す段の帰結 = 空の block は見出しごと消える・table の内訳の列は残った行から作る）に対し、隠れた項目だけの block と table の行とその行だけが宣言した列が消え、showHidden で戻ることを固定する（VW-5b）。
+  // Test intent: 空の block は見出しごと消え、table の内訳列は表示する行から作る（VW-5b）。
   it('VW-5b: 隠れた項目だけの block と table 行・専用列を描かない', () => {
     const hiddenFieldUids = new Set(['view_skill_total', 'view_table_a'])
 
@@ -3447,7 +3447,7 @@ describe('TemplateFormRenderer の表示専用（view）', () => {
         <TemplateFormRenderer
           template={viewTemplate}
           values={viewValues}
-          view={{ sectionIndexes: [1, 2], hiddenFieldUids, showHidden: true }}
+          view={{ sectionIndexes: [1, 2] }}
         />
       </MantineProvider>
     )
@@ -3457,51 +3457,6 @@ describe('TemplateFormRenderer の表示専用（view）', () => {
     expect(document.querySelector('[data-field-uid="view_table_a"]')).not.toBeNull()
     expect(document.querySelector('thead [data-parts-key="career"]')).not.toBeNull()
     expect(document.querySelector('thead [data-parts-key="hobby"]')).not.toBeNull()
-  })
-
-  // Test intent: 契約 C-24（閲覧者の一時状態は保存しない）に対し、showHidden の一時状態だけが隠れた項目を仮の文言「非表示の設定」の印つきで DOM に戻し、隠れていない項目には印が無いことを固定する（VW-6）。
-  it('VW-6: showHidden true で隠れた項目を印と値つきで描く', () => {
-    const hiddenFieldUids = new Set(['view_name'])
-
-    render(
-      <MantineProvider>
-        <TemplateFormRenderer
-          template={viewTemplate}
-          values={viewValues}
-          view={{ sectionIndexes: [0], hiddenFieldUids }}
-        />
-      </MantineProvider>
-    )
-    expect(document.querySelector('[data-view-hidden]')).toBeNull()
-    expect(screen.queryByText('非表示の設定')).toBeNull()
-
-    cleanup()
-    render(
-      <MantineProvider>
-        <TemplateFormRenderer
-          template={viewTemplate}
-          values={viewValues}
-          view={{ sectionIndexes: [0], hiddenFieldUids, showHidden: false }}
-        />
-      </MantineProvider>
-    )
-    expect(document.querySelector('[data-view-hidden]')).toBeNull()
-    expect(screen.queryByText('非表示の設定')).toBeNull()
-
-    cleanup()
-    render(
-      <MantineProvider>
-        <TemplateFormRenderer
-          template={viewTemplate}
-          values={viewValues}
-          view={{ sectionIndexes: [0], hiddenFieldUids, showHidden: true }}
-        />
-      </MantineProvider>
-    )
-    expect(document.querySelector('[data-view-hidden="view_name"]')?.textContent).toBe('非表示の設定')
-    expect(screen.getByText('非表示の設定')).toBeTruthy()
-    expect(document.querySelectorAll('[data-view-hidden]')).toHaveLength(1)
-    expect(document.querySelector('[data-view-value="view_name"]')?.textContent).toBe('綾瀬')
   })
 
   // Test intent: layout-phase-b-decisions-2026-11-01.md の S7 の節のつまみ valueSize（normal／large・既定 normal）に対し、large が renderViewValue の値の文字だけへ Mantine の lg として届き、normal と未指定は sm のままであることを固定する（VW-7）。
@@ -3652,6 +3607,5 @@ describe('TemplateFormRenderer の表示専用（view）', () => {
     expect(editHeading?.textContent).toBe(simpleField.label)
     expect(editHeading?.innerHTML).toBe(simpleField.label)
     expect(editHeading?.querySelector('[data-view-description]')).toBeNull()
-    expect(editHeading?.querySelector('[data-view-hidden]')).toBeNull()
   })
 })

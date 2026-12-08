@@ -8,16 +8,11 @@ export interface SheetViewOptions {
   sectionIndexes?: readonly number[]
   /**
    * 隠す項目の uid。まとまり直下の項目だけを扱い、engine の描画指示の
-   * items[].hidden と範囲を揃える。行の内訳の uid は扱いを決めていない。
+   * items[].hidden と items[].removed をここでまとめて扱う。
    * 評価はひな形全体のまま、描く直前にだけ外す。空の block は見出しごと消え、
    * table の内訳列は残った行から作る。全項目が隠れたまとまりは見出しと pool が残る。
    */
   hiddenFieldUids?: ReadonlySet<string>
-  /**
-   * true なら項目を外さず「非表示の設定」の印を付ける。C-24 の閲覧者の
-   * 一時状態であり、保存しない。
-   */
-  showHidden?: boolean
   /**
    * 'large' は値の文字だけを lg にする。未指定と 'normal' は sm のまま。
    * table の内訳の Td には効かない。
@@ -40,23 +35,12 @@ function trackValueText(
     : `${displayValue ?? '—'} / ${maxValue ?? '—'}`
 }
 
-// Invariant: 名前・隠れ印・説明を描くのはこの関数だけ（呼び出し 3 地点）。返すのは p か details なので
+// Invariant: 名前と説明を描くのはこの関数だけ（呼び出し 3 地点）。返すのは p か details なので
 // p の中に置かない。summary の中は span。
-// 「非表示の設定」の文言は CharacterSheetViewClient のまとまりの印と同じにする。片方を変えるときは両方。
 export function renderViewFieldName(
   field: SheetField,
   view: SheetViewOptions
 ) {
-  const name = (
-    <>
-      {field.label}
-      {view.showHidden === true && view.hiddenFieldUids?.has(field.uid) ? (
-        <Text component="span" c="dimmed" data-view-hidden={field.uid} ml="xs" size="xs">
-          非表示の設定
-        </Text>
-      ) : null}
-    </>
-  )
   const description = typeof field.description === 'string' ? field.description : undefined
   const descriptionElement = (
     <Text c="dimmed" size="xs" data-view-description={field.uid}>{description}</Text>
@@ -65,7 +49,7 @@ export function renderViewFieldName(
   if (description !== undefined && view.description === 'onNameClick') {
     return (
       <details>
-        <summary><Text component="span" fw={500} size="sm">{name}</Text></summary>
+        <summary><Text component="span" fw={500} size="sm">{field.label}</Text></summary>
         {descriptionElement}
       </details>
     )
@@ -73,7 +57,7 @@ export function renderViewFieldName(
 
   return (
     <>
-      <Text fw={500} size="sm">{name}</Text>
+      <Text fw={500} size="sm">{field.label}</Text>
       {description !== undefined && view.description === 'inCard' ? (
         descriptionElement
       ) : null}

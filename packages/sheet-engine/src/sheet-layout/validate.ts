@@ -7,6 +7,7 @@ import {
   SHEET_RESERVED_ID_VALUES,
 } from '../publish';
 import type { SheetTemplate } from '../types';
+import { SHEET_LAYOUT_PATTERN_CARDS } from './patterns';
 import { indexLayoutReferences } from './reference-index';
 import type { SheetLayout, SheetLayoutSectionOverride } from './schema';
 import type {
@@ -17,6 +18,10 @@ import type {
 } from './types';
 
 const RESERVED_LAYOUT_IDS = new Set<string>(SHEET_RESERVED_ID_VALUES);
+const CARD_LAYOUT_REFERENCES = [
+  ['sectionOrder', 'sectionIds'],
+  ['removedItemUids', 'fixedItemUids'],
+] as const;
 
 /**
  * 保存後のひな形を基準に、識別・参照・矛盾・保存予算を検査する。
@@ -107,6 +112,22 @@ export function pruneSheetLayoutRefs(
   const beforeReferences = before === null ? afterReferences : indexLayoutReferences(before);
   const prunedLayouts = layouts.map((layout, layoutIndex) => {
     const prunedLayout: SheetLayout = { ...layout, base: { ...layout.base } };
+
+    if (layout.base.pattern === SHEET_LAYOUT_PATTERN_CARDS) {
+      for (const [key, targets] of CARD_LAYOUT_REFERENCES) {
+        const ids = layout[key];
+        if (ids === undefined) continue;
+        prunedLayout[key] = ids.filter((id, index) => {
+          if (!beforeReferences[targets].has(id) || afterReferences[targets].has(id)) return true;
+          warnings.push({
+            code: 'sheet-layout-ref-removed',
+            path: `layouts[${layoutIndex}].${key}[${index}]`,
+            message: `Removed reference "${id}" because it is no longer a card target.`,
+          });
+          return false;
+        });
+      }
+    }
 
     if (layout.sections !== undefined) {
       prunedLayout.sections = Object.fromEntries(
@@ -210,6 +231,22 @@ function validateLayoutReferences(
 ): void {
   const layoutPath = `layouts[${layoutIndex}]`;
   const itemTargets = new Set(Object.keys(layout.items ?? {}));
+
+  if (layout.base.pattern === SHEET_LAYOUT_PATTERN_CARDS) {
+    for (const [key, targets] of CARD_LAYOUT_REFERENCES) {
+      const seen = new Set<string>();
+      for (const [index, id] of (layout[key] ?? []).entries()) {
+        const path = `${layoutPath}.${key}[${index}]`;
+        if (!references[targets].has(id)) {
+          issues.push({ code: 'sheet-layout-ref-missing', path, message: `"${id}" is not a valid ${key} target.` });
+        }
+        if (seen.has(id)) {
+          issues.push({ code: 'sheet-layout-duplicate-target', path, message: `"${id}" is repeated in ${key}.` });
+        }
+        seen.add(id);
+      }
+    }
+  }
 
   // Set membership and Object.entries intentionally ignore inherited names such as `constructor` (C-30).
   for (const [sectionId, override] of Object.entries(layout.sections ?? {})) {

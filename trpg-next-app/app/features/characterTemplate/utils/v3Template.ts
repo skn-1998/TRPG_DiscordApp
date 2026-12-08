@@ -4,6 +4,7 @@ import {
   normalizeTemplateLayout,
   prepareSheetLayouts,
   SHEET_ID_PATTERN,
+  SHEET_LAYOUT_PATTERN_CARDS,
   SHEET_RESERVED_ID_VALUES
 } from '@trpg/sheet-engine'
 import type { Template } from '../types/v2'
@@ -201,7 +202,7 @@ export function prepareLayoutsLikeServer(
 
 /**
  * Why: まとまりは識別子で指す（契約 C-06・U-02）ので、識別子を変えたら見せ方の指定も新しい識別子へ移す。移さないと、保存済みのまとまりなら server の掃除が元の識別子の指定を消えた参照として除いて隠す設定が黙って外れ、保存の前に足したまとまりなら保存の検証が拒む。
- * Invariant: template は改名する前の状態で渡す（新しい識別子をほかのまとまりが使っているかを、改名する前のまとまりで決める）。移すのは sections の鍵だけで、位置を保つ（ほかのまとまりが使っていない識別子だけを経て元の識別子に戻すと、見せ方も前と同じ形に戻る。鍵の順が変わると、中身が保存済みと同じでも署名が変わり、自動保存が 1 回走る）。項目は uid で指すので動かさない。新しい識別子をほかのまとまりが使っているときは、元の指定を捨てる（ほかのまとまりの指定を上書きしない）。
+ * Invariant: template は改名前の状態で渡す。sections と sectionOrder は参照の位置を保つ。新しい識別子が使用済みなら元の参照を捨て、既存の指定や順位を上書きしない。項目は uid で指すので動かさない。
  * Boundary: 整える関数（parse）の前に掛ける。識別子を打つ途中で予約語の constructor を通る間は parse に通らない見せ方になるが、その鍵ごと次の識別子へ運ぶため。鍵は Object.entries から組み直す（代入で組むと、識別子が __proto__ の間は指定が prototype の差し替えになって消える）。
  */
 export function moveSectionLayoutRefs(
@@ -212,7 +213,11 @@ export function moveSectionLayoutRefs(
   const taken = nextId !== sectionId && template.sections.some((section) => section.id === nextId)
 
   return template.layouts.map((layout) => {
-    if (layout.sections === undefined || !Object.hasOwn(layout.sections, sectionId)) return layout
+    const sectionOrder = layout.base.pattern === SHEET_LAYOUT_PATTERN_CARDS && layout.sectionOrder?.includes(sectionId)
+      ? layout.sectionOrder.flatMap((id) => id !== sectionId ? [id] : taken ? [] : [nextId])
+      : layout.sectionOrder
+    const next = sectionOrder === layout.sectionOrder ? layout : { ...layout, sectionOrder }
+    if (layout.sections === undefined || !Object.hasOwn(layout.sections, sectionId)) return next
 
     const sections = Object.fromEntries(
       Object.entries(layout.sections).flatMap(([id, override]) => {
@@ -220,7 +225,7 @@ export function moveSectionLayoutRefs(
         return taken ? [] : [[nextId, override] as const]
       })
     )
-    return { ...layout, sections }
+    return { ...next, sections }
   })
 }
 
@@ -249,7 +254,7 @@ export function validateLocalTemplate(template: CharacterSheetTemplateEntity): s
   // Why: 見せ方の名前は、保存時に server が engine の検査（sheet-layout/validate.ts の sheet-layout-name-invalid）で同じ schema を使って拒むので、先に確かめ、入力の途中で名前を消したときの自動保存を 400 にしない。
   for (const [index, layout] of template.layouts.entries()) {
     if (!nonBlankLabelSchema.safeParse(layout.name).success) {
-      errors.push(`${index + 1} 番目の見せ方の名前は必須で、${MAX_LABEL_LENGTH} 文字までです`)
+      errors.push(`${index + 1} 番目のレイアウト名は必須で、${MAX_LABEL_LENGTH} 文字までです`)
     }
   }
 

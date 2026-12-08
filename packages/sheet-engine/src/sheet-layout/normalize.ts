@@ -3,6 +3,7 @@
 import { isSimpleField, resolveGridSpan, resolveSectionLayout } from '../layout-resolver';
 import { isSectionLevelEntry } from '../template-index';
 import type { SheetField, SheetTemplate } from '../types';
+import { SHEET_LAYOUT_PATTERN_CARDS } from './patterns';
 import { indexLayoutReferences } from './reference-index';
 import type {
   SheetLayout,
@@ -30,6 +31,10 @@ export function normalizeSheetLayouts(
 
   return layouts.map((layout) => {
     const normalized: SheetLayout = { ...layout, base: { ...layout.base } };
+    if (layout.base.pattern === SHEET_LAYOUT_PATTERN_CARDS) {
+      if (normalized.sectionOrder?.length === 0) delete normalized.sectionOrder;
+      if (normalized.removedItemUids?.length === 0) delete normalized.removedItemUids;
+    }
 
     if (layout.sections !== undefined) {
       const sectionEntries = Object.entries(layout.sections).flatMap(([sectionId, override]) => {

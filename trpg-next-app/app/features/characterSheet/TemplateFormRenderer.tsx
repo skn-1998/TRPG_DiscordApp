@@ -88,8 +88,9 @@ export function TemplateFormRenderer({
         const annotations = annotationRuntime.sections[sectionIndex]
         const fields = buildRenderFieldEntries(section.fields, annotations, template, values)
         // Invariant: 外すのは buildRenderFieldEntries の後・描く直前。fieldIndex はひな形の添字のまま（block の対応を保つ）で、評価は上の 1 回のまま。
-        const renderedFields = view !== undefined && view.showHidden !== true
-          ? fields.filter(({ field }) => !view.hiddenFieldUids?.has(field.uid))
+        const hiddenFieldUids = view?.hiddenFieldUids
+        const renderedFields = hiddenFieldUids !== undefined
+          ? fields.filter(({ field }) => !hiddenFieldUids.has(field.uid))
           : fields
         const fieldConstraintMessages = buildFieldConstraintMessages(annotations)
 

@@ -1,10 +1,85 @@
 import {
+  buildSheetLayoutRenderPlan,
   parseSheetLayouts,
   prepareSheetLayouts,
+  validateSheetLayouts,
   type SheetLayout,
   type SheetTemplate,
 } from '..';
 import { baseTemplate } from './test-utils';
+
+describe('card section order and removed items', () => {
+  const limits = { maxLayouts: 10, maxTotalBytes: 10000 };
+
+  it('prunes deleted references and preserves unknown keys and other layouts', () => {
+    const { before, after, layouts: [layout] } = fixtures();
+    const cards: SheetLayout = {
+      ...layout, base: { pattern: '02' }, sectionOrder: ['removed_section', 'main'],
+      removedItemUids: ['uid_removed_item', 'uid_plain'], future: { enabled: false },
+    };
+    const pdf: SheetLayout = { id: 'pdf', name: 'PDF', base: { pattern: 'pdf', pdfRevisionId: 'r1' } };
+    const result = prepareSheetLayouts(before, after, [cards, pdf]);
+    if (!result.ok) throw new Error('expected prepared layouts');
+    expect(result.layouts).toEqual([{
+      id: layout.id, name: layout.name, base: cards.base, sections: { main: { show: false } },
+      sectionOrder: ['main'], removedItemUids: ['uid_plain'], future: cards.future,
+    }, pdf]);
+    expect(result.warnings.map(({ path }) => path)).toEqual(expect.arrayContaining([
+      'layouts[0].sectionOrder[0]', 'layouts[0].removedItemUids[0]',
+    ]));
+    expect(validateSheetLayouts(after, result.layouts, cards.id, limits).ok).toBe(true);
+    expect(prepareSheetLayouts(after, after, result.layouts)).toEqual({
+      ok: true, layouts: result.layouts, warnings: [],
+    });
+  });
+
+  it('rejects duplicate, unrelated and list targets, and keeps rejecting list show:false', () => {
+    const { after, layouts: [layout] } = fixtures();
+    after.sections[0].fields.push({
+      type: 'list', id: 'gear', uid: 'gear', label: 'Gear',
+      itemFields: [{ type: 'scalar', id: 'item', uid: 'item', label: 'Item', valueType: 'text' }],
+    });
+    const cards = {
+      id: layout.id, name: layout.name, base: { pattern: '02' },
+      sectionOrder: ['main', 'missing', 'main'],
+      removedItemUids: ['gear', 'item', 'uid_plain', 'uid_plain'],
+      items: { gear: { show: false } },
+    };
+    const result = validateSheetLayouts(after, [cards], cards.id, limits);
+    expect(result.issues.map(({ code, path }) => [code, path])).toEqual([
+      ['sheet-layout-ref-missing', 'layouts[0].sectionOrder[1]'],
+      ['sheet-layout-duplicate-target', 'layouts[0].sectionOrder[2]'],
+      ['sheet-layout-ref-missing', 'layouts[0].removedItemUids[0]'],
+      ['sheet-layout-ref-missing', 'layouts[0].removedItemUids[1]'],
+      ['sheet-layout-duplicate-target', 'layouts[0].removedItemUids[3]'],
+      ['sheet-layout-list-hidden', 'layouts[0].items.gear.show'],
+    ]);
+    expect(parseSheetLayouts([{ ...cards, sectionOrder: [0] }]).ok).toBe(false);
+  });
+
+  it('keeps declaration indexes in the render plan, groups duplicate IDs, and appends new cards', () => {
+    const { after, layouts: [layout] } = fixtures();
+    const main = after.sections[0];
+    after.sections = [
+      main,
+      { id: 'second', label: 'Second', fields: [] },
+      { id: 'main', label: 'Legacy duplicate', fields: [] },
+      { id: 'added', label: 'Added', fields: [] },
+    ];
+    const cards = {
+      id: layout.id, name: layout.name, base: { pattern: '02' },
+      sectionOrder: ['second', 'main'], removedItemUids: ['uid_plain'],
+    };
+    const result = validateSheetLayouts(after, [cards], cards.id, limits);
+    expect(result.ok).toBe(true);
+    const plan = buildSheetLayoutRenderPlan(after, [cards], cards.id);
+    expect(plan.sections.map(({ sectionId }) => sectionId)).toEqual(['main', 'second', 'main', 'added']);
+    expect(plan.cardSectionIndexes).toEqual([1, 0, 2, 3]);
+    expect(plan.sections[0].items[1]).toMatchObject({ uid: 'uid_plain', hidden: false, removed: true });
+    const legacy = buildSheetLayoutRenderPlan(after, [layout], layout.id);
+    expect(legacy.cardSectionIndexes).toBeUndefined();
+  });
+});
 
 function fixtures(): {
   before: SheetTemplate;
